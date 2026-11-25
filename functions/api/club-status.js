@@ -1,26 +1,28 @@
 // POST /api/club-status — стани всіх ПК від Vade Launcher (адмін-панель на головному ПК клубу).
-// Один запит на весь клуб: при зміні стану будь-якого ПК (зміни за ~2 с об'єднуються) і heartbeat раз на 10 хв.
-// Заголовки:
-//   Authorization: Bearer <VADE_TOKEN>        секрет у Cloudflare = «API Secret» у Vade Launcher
-//   X-Vade-Event: change | heartbeat | test   test — «Тест підключення»: перевіряє все, але в базу не пише
-//   X-Vade-Heartbeat: 600                     як часто Vade Launcher повторює стан (з цього рахується «застарів»)
-// Тіло: { "updatedAt": "2026-11-22T14:30:00.000Z", "pcs": [{ "id": 1, "zone": "Regular", "status": "free" }] }
-//   status — free | occupied | maintenance | offline. IP, MAC, імена гравців Vade Launcher не надсилає.
-//
-// ПК записуються в ту саму таблицю pcs, що й від PowerShell-агента (id "vade:1", назва "PC 1"),
-// тож /api/status і сайт показують їх як звичайно. У базу пишуться лише ПК, у яких щось змінилось,
-// плюс один рядок «Vade Launcher на зв'язку» — так безкоштовного ліміту D1 вистачає з великим запасом.
+// Авторизація: ТІЛЬКИ адмін (ADMIN_TOKEN або VADE_TOKEN).
 
-import { ensureSchema, json, sameSecret, bearer, nowSec, VADE_PREFIX } from "../_lib/pcs.js";
+import {
+  ensureSchema,
+  json,
+  errorJson,
+  dbUnavailable,
+  authErrorResponse,
+  readJsonWithLimit,
+  nowSec,
+  VADE_PREFIX,
+  invalidateEdgeCache,
+  runBackground,
+} from "../_lib/pcs.js";
+import { verifyAdminAuth } from "../_lib/auth.js";
 
 // Стан Vade Launcher → стан на сайті
 const STATE = { free: "free", occupied: "busy", maintenance: "maintenance", offline: "offline" };
 
-// Зони Vade Launcher → назви зон у vade/config.js (тоді сайт перекладає їх: Стандарт, Стрімерська).
-// Інші назви зон передаються як є.
+// Зони Vade Launcher → назви зон у vade/config.js
 const ZONE = { regular: "Standard", stream: "Streamer" };
 
-const MAX_PCS = 500;
+const MAX_PCS = 100;
+const MAX_BODY_BYTES = 65536;
 const DEFAULT_HEARTBEAT = 600;
 
 const clip = (value, max) => String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
@@ -37,18 +39,28 @@ function ttlFor(request) {
   return Math.min(2 * 86400, Math.max(300, 2 * beat + 120));
 }
 
-export async function onRequestPost({ request, env }) {
-  if (!env.DB) return json({ error: "D1 database is not bound as DB" }, 503);
-  if (!sameSecret(bearer(request), env.VADE_TOKEN)) return json({ error: "unauthorized" }, 401);
+export async function onRequestPost(ctx) {
+  const { request, env } = ctx;
+  if (!env.DB) return dbUnavailable();
 
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ error: "bad json" }, 400);
-  }
+  const auth = await verifyAdminAuth(request, env);
+  if (!auth.ok) return authErrorResponse(auth);
+
+  const parsed = await readJsonWithLimit(request, MAX_BODY_BYTES);
+  if (!parsed.ok) return parsed.response;
+
+  const body = parsed.data;
   const updatedMs = Date.parse(body?.updatedAt);
-  if (!Array.isArray(body?.pcs) || body.pcs.length > MAX_PCS || Number.isNaN(updatedMs)) return json({ error: "bad payload" }, 400);
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    !Array.isArray(body.pcs) ||
+    body.pcs.length > MAX_PCS ||
+    Number.isNaN(updatedMs)
+  ) {
+    return errorJson("bad_payload", "Invalid payload", 400);
+  }
 
   // Лише очікувані поля, навіть якщо прийде щось зайве; повтор номера — перший перемагає
   const pcs = new Map();
@@ -59,7 +71,9 @@ export async function onRequestPost({ request, env }) {
   }
 
   const event = request.headers.get("X-Vade-Event") || "";
-  if (event === "test") return json({ ok: true, test: true, pcs: pcs.size });
+  if (event === "test") {
+    return json({ ok: true, test: true, pcs: pcs.size }, 200, { "Cache-Control": "no-store" });
+  }
 
   const db = env.DB;
   const now = nowSec();
@@ -70,8 +84,6 @@ export async function onRequestPost({ request, env }) {
     db.prepare("SELECT id, name, zone, pos, state, since FROM pcs WHERE substr(id, 1, 5) = ?1").bind(VADE_PREFIX),
   ]);
   const src = source.results?.[0];
-  // Порядок запитів не перевіряється: Vade Launcher шле їх по одному, а годинник адмін-ПК може переводитись назад.
-  // Vade Launcher довго мовчав — сайт показував ці ПК вимкненими, тож «з якого часу» рахуємо заново
   const wasStale = !src || now - src.seen > src.ttl;
 
   const old = new Map((existing.results || []).map((row) => [row.id, row]));
@@ -93,7 +105,6 @@ export async function onRequestPost({ request, env }) {
         .bind(pc.id, pc.name, pc.zone, pc.pos, pc.state, sameState ? prev.since : now, now)
     );
   }
-  // ПК, яких більше немає у Vade Launcher (видалили зі списку), зникають і з сайту
   for (const id of old.keys()) writes.push(db.prepare("DELETE FROM pcs WHERE id = ?1").bind(id));
   writes.push(
     db
@@ -103,11 +114,12 @@ export async function onRequestPost({ request, env }) {
       )
       .bind(now, ttl, updatedMs)
   );
-  await db.batch(writes); // одна транзакція
+  await db.batch(writes);
 
-  return json({ ok: true, pcs: pcs.size, written: writes.length - 1 });
+  runBackground(ctx, invalidateEdgeCache(request, ["/api/status", "/api/club-status"]));
+  return json({ ok: true, pcs: pcs.size, written: writes.length - 1 }, 200, { "Cache-Control": "no-store" });
 }
 
 export function onRequest() {
-  return json({ error: "method not allowed" }, 405, { Allow: "POST" });
+  return errorJson("method_not_allowed", "Method not allowed", 405, { Allow: "POST" });
 }

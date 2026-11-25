@@ -1,15 +1,40 @@
 // GET /api/status — стан усіх ПК для сайту.
-// Відповідь: { updated, free, busy, maintenance, offline, total, pcs: [{ id, name, zone, state, since }] }
-//   state — free | busy | maintenance (обслуговування, лише від Vade Launcher) | offline
-// З заголовком Authorization: Bearer <AGENT_TOKEN або VADE_TOKEN> у кожному ПК додається ще detail і seen — для адміністратора.
+// Публічний запит без Authorization кешується на edge і не містить seen/detail.
+// Із валідним Authorization (ADMIN_TOKEN, VADE_TOKEN, або AGENT_TOKEN поки LEGACY_TOKENS !== "false")
+// повертає також detail і seen із Cache-Control: no-store.
 
-import { ensureSchema, json, sameSecret, bearer, nowSec, offlineAfter, VADE_PREFIX } from "../_lib/pcs.js";
+import {
+  ensureSchema,
+  json,
+  errorJson,
+  dbUnavailable,
+  authErrorResponse,
+  nowSec,
+  offlineAfter,
+  VADE_PREFIX,
+  matchEdgeCache,
+  putEdgeCache,
+  runBackground,
+} from "../_lib/pcs.js";
+import { verifyStatusDetailAuth } from "../_lib/auth.js";
 
 // «PC 2» перед «PC 10»
 const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
-export async function onRequestGet({ request, env }) {
-  if (!env.DB) return json({ error: "D1 database is not bound as DB" }, 503, { "Cache-Control": "no-store" });
+export async function onRequestGet(ctx) {
+  const { request, env } = ctx;
+  if (!env.DB) return dbUnavailable();
+
+  const hasAuthHeader = Boolean((request.headers.get("Authorization") || "").trim());
+  let admin = false;
+  if (hasAuthHeader) {
+    const auth = await verifyStatusDetailAuth(request, env);
+    if (!auth.ok) return authErrorResponse(auth);
+    admin = true;
+  } else {
+    const cached = await matchEdgeCache(request, "/api/status");
+    if (cached) return cached;
+  }
 
   const db = env.DB;
   await ensureSchema(db);
@@ -20,8 +45,6 @@ export async function onRequestGet({ request, env }) {
   const results = rows.results || [];
   const vade = source.results?.[0];
 
-  const token = bearer(request);
-  const admin = sameSecret(token, env.AGENT_TOKEN) || sameSecret(token, env.VADE_TOKEN);
   const now = nowSec();
   const limit = offlineAfter(env);
   // ПК від Vade Launcher свіжі, поки свіжий сам Vade Launcher (він шле весь клуб разом, heartbeat раз на 10 хв)
@@ -35,20 +58,32 @@ export async function onRequestGet({ request, env }) {
       const stale = fromVade ? !vadeFresh : now - row.seen > limit;
       const state = stale ? "offline" : row.state;
       counts[state] = (counts[state] || 0) + 1;
-      const pc = { id: row.id, name: row.name, zone: row.zone, pos: row.pos, state, since: stale ? seen : row.since };
+      const pc = {
+        id: row.id,
+        name: row.name,
+        zone: row.zone,
+        pos: row.pos,
+        state,
+        since: stale ? seen : row.since,
+      };
       if (admin) Object.assign(pc, { seen, detail: row.detail });
       return pc;
     })
     .sort((a, b) => a.pos - b.pos || collator.compare(a.name, b.name));
 
-  return json(
+  const response = json(
     { updated: now, ...counts, total: pcs.length, pcs },
     200,
-    // Короткий кеш: сайт оновлює дані раз на 30–60 с, а база не отримує запит від кожного відвідувача
     { "Cache-Control": admin ? "no-store" : "public, max-age=10" }
   );
+
+  if (!admin) {
+    runBackground(ctx, putEdgeCache(request, "/api/status", response.clone()));
+  }
+
+  return response;
 }
 
 export function onRequest() {
-  return json({ error: "method not allowed" }, 405, { Allow: "GET" });
+  return errorJson("method_not_allowed", "Method not allowed", 405, { Allow: "GET" });
 }
