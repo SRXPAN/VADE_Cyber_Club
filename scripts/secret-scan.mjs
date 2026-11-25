@@ -27,10 +27,20 @@ const SAFE_PLACEHOLDERS = [
   /^process\.env/,
 ];
 
-function isPlaceholder(val) {
+const TEST_FIXTURE_ALLOWLIST = new Set([
+  "master-secret-key-for-tests",
+  "admin-secret-token",
+  "vade-launcher-token",
+  "legacy-agent-token",
+]);
+
+function isPlaceholder(val, source = "") {
   const s = String(val || "").trim();
   if (!s || s.length < 6) return true;
   if (/^x+$/i.test(s) || /^\*+$/.test(s)) return true;
+  if (/(?:^|\/|\\)tests\//.test(source) && TEST_FIXTURE_ALLOWLIST.has(s)) {
+    return true;
+  }
   return SAFE_PLACEHOLDERS.some((re) => re.test(s));
 }
 
@@ -44,27 +54,27 @@ const PATTERNS = [
   {
     name: "AWS Access Key ID",
     regex: /\b(AKIA[0-9A-Z]{16})\b/g,
-    check: (m) => !isPlaceholder(m[1]),
+    check: (m, src) => !isPlaceholder(m[1], src),
   },
   {
     name: "GitHub Token",
     regex: /\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b/g,
-    check: (m) => !isPlaceholder(m[1]),
+    check: (m, src) => !isPlaceholder(m[1], src),
   },
   {
     name: "Slack Token",
     regex: /\b(xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
-    check: (m) => !isPlaceholder(m[1]),
+    check: (m, src) => !isPlaceholder(m[1], src),
   },
   {
     name: "Bearer Literal",
     regex: /Authorization\s*:\s*["'`]?Bearer\s+([A-Za-z0-9._-]{16,})["'`]?/gi,
-    check: (m) => !isPlaceholder(m[1]) && !/CHANGE_ME|TOKEN|SECRET/i.test(m[1]),
+    check: (m, src) => !isPlaceholder(m[1], src) && !/CHANGE_ME|TOKEN|SECRET/i.test(m[1]),
   },
   {
     name: "Hardcoded Project Secret Assignment",
     regex: /\b(?:AGENT_TOKEN|VADE_TOKEN|AGENT_MASTER|ADMIN_TOKEN|BOOKING_ADMIN_TOKEN|TURNSTILE_SECRET(?:_KEY)?|Token|MasterSecret)\s*[:=]\s*["']([^"'\r\n]{6,})["']/g,
-    check: (m) => !isPlaceholder(m[1]),
+    check: (m, src) => !isPlaceholder(m[1], src),
   },
 ];
 
@@ -97,7 +107,7 @@ function scanText(text, sourceLabel, skipFilesRegex = null) {
       p.regex.lastIndex = 0;
       let match;
       while ((match = p.regex.exec(cleanLine)) !== null) {
-        if (p.check(match)) {
+        if (p.check(match, currentSource)) {
           findings.push({
             pattern: p.name,
             source: `${currentSource}:${i + 1}`,

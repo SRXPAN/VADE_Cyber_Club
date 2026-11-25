@@ -1,0 +1,25 @@
+# Приклад змінних оточення для локальної розробки (wrangler pages dev).
+# Скопіюйте у .dev.vars та замініть плейсхолдери реальними локальними значеннями.
+# УВАГА: .dev.vars додано до .gitignore — ніколи не комітьте реальні секрети!
+
+# --- Автентифікація агентів і адмінки (functions/_lib/auth.js) ---
+# Майстер-секрет для деривації per-PC токенів HMAC-SHA256("vade-pc-v1:" + pcId, AGENT_MASTER)
+AGENT_MASTER=CHANGE_ME
+# Адміністративний токен (DELETE /api/report, POST /api/club-status, POST /api/tv-config, detail у GET /api/status)
+ADMIN_TOKEN=CHANGE_ME
+# Токен Vade Launcher (адміністративні оновлення та статус)
+VADE_TOKEN=CHANGE_ME
+# Тимчасовий legacy-токен агентів (видалити після завершення міграції всіх ПК на per-PC HMAC)
+AGENT_TOKEN=CHANGE_ME
+# Увімкнення fallback на AGENT_TOKEN ("true" на час міграції, "false" у production після ротації)
+LEGACY_TOKENS=true
+
+# --- Телеметрія ПК (functions/_lib/pcs.js) ---
+# Кількість секунд без звіту агента, після яких ПК вважається offline (мінімум 60)
+OFFLINE_AFTER=180
+
+# --- Модуль бронювання (майбутній функціонал) ---
+BOOKING_ENABLED=false
+BOOKING_ADMIN_TOKEN=CHANGE_ME
+TURNSTILE_SITE_KEY=PLACEHOLDER_TURNSTILE_SITE_KEY
+TURNSTILE_SECRET_KEY=CHANGE_ME

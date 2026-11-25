@@ -1,0 +1,45 @@
+name: Security Checks
+
+on:
+  push:
+    branches:
+      - main
+      - "security/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    name: Syntax, Secret Scan, Headers, XSS Lint & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for secret scan)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: JS syntax check
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            node --check "$file"
+          done < <(find vade functions scripts tests -type f \( -name '*.js' -o -name '*.mjs' \) -print0)
+
+      - name: Secret scan (working tree + git history)
+        run: node scripts/secret-scan.mjs
+
+      - name: Security headers & CSP check
+        run: node scripts/check-headers.mjs
+
+      - name: Static XSS & unsafe pattern lint
+        run: node scripts/check-xss-lint.mjs
+
+      - name: Security & API unit tests
+        run: node --test tests/*.test.mjs
