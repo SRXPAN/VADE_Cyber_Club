@@ -5,7 +5,7 @@
    • /api/, /admin, /book, не-GET, cross-origin запити, не-200, opaque, no-store і private не кешуються.
    Змінили список CORE нижче — збільште VERSION, щоб старий кеш видалився. */
 
-const VERSION = "vade-v10";
+const VERSION = "vade-v11";
 const CORE = [
   "./",
   "index.html",
@@ -18,6 +18,9 @@ const CORE = [
   "tv.html",
   "tv.css",
   "tv.js",
+  "./privacy.html",
+  "./privacy.css",
+  "./privacy.js",
   "manifest.json",
   "assets/logo.svg",
   "assets/favicon.svg",
@@ -44,6 +47,10 @@ const ALLOWED_PATHS = new Set([
   "/tv.html",
   "/tv.css",
   "/tv.js",
+  "/privacy",
+  "/privacy.html",
+  "/privacy.css",
+  "/privacy.js",
   "/manifest.json",
 ]);
 const ALLOWED_ASSET_EXT_RE = /\.(?:svg|png|jpg|jpeg|webp|ico|woff2?|mp4|webm)$/i;
@@ -130,11 +137,16 @@ async function networkFirst(request, key) {
     if (cacheable(response)) cache.put(key, response.clone());
     return response;
   } catch {
-    const isTv = /\/tv(?:\.html)?$/i.test(new URL(request.url).pathname);
+    const pathname = new URL(request.url).pathname;
+    const isTv = /\/tv(?:\.html)?$/i.test(pathname);
+    const isPrivacy = /\/privacy(?:\.html)?$/i.test(pathname);
     const cached =
       (await cache.match(key, { ignoreSearch: true })) ||
       (request.mode === "navigate"
-        ? (isTv ? await cache.match("tv.html") : null) || (await cache.match("./")) || (await cache.match("index.html"))
+        ? (isTv ? await cache.match("tv.html") : null) ||
+          (isPrivacy ? await cache.match("./privacy.html") : null) ||
+          (await cache.match("./")) ||
+          (await cache.match("index.html"))
         : undefined);
     if (cached) return cached;
     return new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });

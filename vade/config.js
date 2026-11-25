@@ -54,7 +54,7 @@ window.VADE_CONFIG = {
     currency: { pl: "zł", en: "zł", uk: "зл", ru: "зл" },
     currencyCode: "PLN",                           // код валюти для Google (структуровані дані)
     priceRange: "",                                // діапазон цін для Google, напр. "15–40 zł". Порожньо — рахується з цін у zones (якщо вони є)
-    privacyUrl: ""                               // посилання на політику конфіденційності (для ЄС бажано, якщо є трекери)
+    privacyUrl: "privacy.html"                     // посилання на політику конфіденційності (для ЄС бажано, якщо є трекери)
   },
 
   // Контакти з Google Maps: https://maps.app.goo.gl/o9F7oyFsjJJKZTmV9
