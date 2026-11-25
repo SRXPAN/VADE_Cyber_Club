@@ -1,16 +1,17 @@
-/* VADE — Service Worker: офлайн-кеш сторінки.
+/* VADE — Service Worker: офлайн-кеш сторінки з явним allow-list шляхів.
    • Сторінка, config.js, app.js, styles.css — «спершу мережа»: зміни в config.js видно одразу,
      а без інтернету відкривається остання збережена версія.
-   • Картинки, іконки та шрифти — «спершу кеш»: відкриваються миттєво, оновлюються у фоні.
-   • Аналітика, карти, Google Таблиця, Imgur і /api/ (вільні ПК) не кешуються.
+   • Локальні картинки, іконки та шрифти — «спершу кеш»: відкриваються миттєво, оновлюються у фоні.
+   • /api/, /admin, /book, не-GET, cross-origin запити, не-200, opaque, no-store і private не кешуються.
    Змінили список CORE нижче — збільште VERSION, щоб старий кеш видалився. */
 
-const VERSION = "vade-v9";
+const VERSION = "vade-v10";
 const CORE = [
   "./",
   "index.html",
   "styles.css",
   "config.js",
+  "qr.js",
   "club-map.js",
   "app.js",
   "arena.js",
@@ -25,9 +26,40 @@ const CORE = [
   "assets/icon-192.png",
   "assets/icon-512.png",
 ];
-// Сторонні файли, які варто мати офлайн: шрифти Google і бібліотека QR-коду
-const CACHEABLE_HOSTS = ["fonts.googleapis.com", "fonts.gstatic.com", "cdnjs.cloudflare.com"];
+
+// Явний allow-list локальних маршрутів і статичних ресурсів
+const BLOCKED_PREFIXES = ["/api/", "/admin", "/book"];
+const ALLOWED_PATHS = new Set([
+  "/",
+  "/index.html",
+  "/styles.css",
+  "/fonts.css",
+  "/config.js",
+  "/qr.js",
+  "/club-map.js",
+  "/arena-map.js",
+  "/app.js",
+  "/arena.js",
+  "/tv",
+  "/tv.html",
+  "/tv.css",
+  "/tv.js",
+  "/manifest.json",
+]);
+const ALLOWED_ASSET_EXT_RE = /\.(?:svg|png|jpg|jpeg|webp|ico|woff2?|mp4|webm)$/i;
 const NETWORK_TIMEOUT = 4000;
+
+function isBlockedPath(pathname) {
+  return BLOCKED_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(prefix) || (prefix === "/admin" && pathname.startsWith("/admin/")) || (prefix === "/book" && pathname.startsWith("/book/")));
+}
+
+function isAllowedLocalPath(pathname) {
+  if (typeof pathname !== "string" || !pathname.startsWith("/")) return false;
+  if (isBlockedPath(pathname)) return false;
+  if (ALLOWED_PATHS.has(pathname)) return true;
+  if (pathname.startsWith("/assets/") && !pathname.includes("..") && ALLOWED_ASSET_EXT_RE.test(pathname)) return true;
+  return false;
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -51,27 +83,29 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
-  // Відео браузер вантажить шматками (Range → відповідь 206): такі запити не чіпаємо, їх не можна класти в кеш
+  // Відео браузер вантажить шматками (Range → відповідь 206): такі запити не чіпаємо
   if (request.headers.has("range")) return;
-  const url = new URL(request.url);
 
-  if (url.origin === self.location.origin) {
-    // Живі дані (вільні ПК) — завжди з мережі, ніколи з кешу
-    if (url.pathname.startsWith("/api/")) return;
-    if (request.mode === "navigate") {
-      event.respondWith(networkFirst(request, pageKey(url)));
-      return;
-    }
-    if (/\.(?:js|css|json)$/.test(url.pathname)) {
-      event.respondWith(networkFirst(request, url.origin + url.pathname));
-      return;
-    }
-    event.respondWith(staleWhileRevalidate(request));
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
     return;
   }
 
-  if (CACHEABLE_HOSTS.includes(url.hostname)) event.respondWith(staleWhileRevalidate(request));
-  // усе інше (аналітика, Google Maps, пікселі) — без втручання
+  // Лише same-origin запити з явного allow-list
+  if (url.origin !== self.location.origin) return;
+  if (!isAllowedLocalPath(url.pathname)) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(networkFirst(request, pageKey(url)));
+    return;
+  }
+  if (/\.(?:js|css|json)$/i.test(url.pathname)) {
+    event.respondWith(networkFirst(request, url.origin + url.pathname));
+    return;
+  }
+  event.respondWith(staleWhileRevalidate(request));
 });
 
 // ?lang=, ?utm_… не множать копії сторінки в кеші: усі зберігаються під одною адресою
@@ -80,8 +114,13 @@ function pageKey(url) {
 }
 
 function cacheable(response) {
-  // Лише повні відповіді 200: часткову 206 Cache API не приймає (помилка «Partial response is unsupported»)
-  return response && (response.status === 200 || response.type === "opaque");
+  if (!response) return false;
+  // Лише повні відповіді 200 і без opaque/помилкових типів
+  if (response.status !== 200) return false;
+  if (response.type === "opaque" || response.type === "opaqueredirect" || response.type === "error") return false;
+  const cacheControl = (response.headers?.get("Cache-Control") || "").toLowerCase();
+  if (/\b(?:no-store|private)\b/.test(cacheControl)) return false;
+  return true;
 }
 
 async function networkFirst(request, key) {
