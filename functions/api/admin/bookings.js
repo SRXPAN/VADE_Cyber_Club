@@ -20,10 +20,10 @@ import {
   BOOKING_STATUSES,
   ensureBookingSchema,
   bookingsToCsv,
+  resolveCanonicalPc,
 } from "../../_lib/booking.js";
 
 const BOOKING_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
-const PC_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 
@@ -86,10 +86,11 @@ export async function onRequestGet(ctx) {
   const pcIdParam = url.searchParams.get("pcId");
   let pcIdFilter = null;
   if (pcIdParam !== null && pcIdParam !== "") {
-    if (!PC_ID_RE.test(pcIdParam)) {
+    const station = resolveCanonicalPc(pcIdParam);
+    if (!station) {
       return errorJson("bad_pc_id", "Invalid pcId filter", 400);
     }
-    pcIdFilter = pcIdParam;
+    pcIdFilter = station.pcId;
   }
 
   const limitParam = url.searchParams.get("limit");

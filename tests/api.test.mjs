@@ -705,3 +705,105 @@ test("Missing DB binding returns neutral 503 without leaking D1 details", async 
     assert.ok(body.requestId);
   }
 });
+
+test("API-01: Runtime D1 query exceptions return neutral 503 with no-store across all endpoints", async () => {
+  const failingStmt = {
+    bind() {
+      return failingStmt;
+    },
+    async run() {
+      throw new Error("D1_ERROR: SQLITE_BUSY internal detail");
+    },
+    async all() {
+      throw new Error("D1_ERROR: SQLITE_BUSY internal detail");
+    },
+    async first() {
+      throw new Error("D1_ERROR: SQLITE_BUSY internal detail");
+    },
+  };
+  const failingDb = {
+    prepare() {
+      return failingStmt;
+    },
+    async batch() {
+      throw new Error("D1_ERROR: SQLITE_BUSY internal detail");
+    },
+  };
+
+  const env = makeEnv({ DB: failingDb });
+  const pcToken = await derivePcToken(env.AGENT_MASTER, "pc01");
+
+  const calls = [
+    () =>
+      reportFn.onRequestPost(
+        makeCtx(
+          req("https://vade.club/api/report", {
+            method: "POST",
+            token: pcToken,
+            body: { id: "pc01", state: "free" },
+          }),
+          env
+        )
+      ),
+    () =>
+      reportFn.onRequestDelete(
+        makeCtx(
+          req("https://vade.club/api/report?id=pc01", {
+            method: "DELETE",
+            token: env.ADMIN_TOKEN,
+          }),
+          env
+        )
+      ),
+    () => statusFn.onRequestGet(makeCtx(req("https://vade.club/api/status"), env)),
+    () =>
+      clubStatusFn.onRequestPost(
+        makeCtx(
+          req("https://vade.club/api/club-status", {
+            method: "POST",
+            token: env.ADMIN_TOKEN,
+            body: { updatedAt: new Date().toISOString(), pcs: [{ id: 1, zone: "regular", status: "free" }] },
+          }),
+          env
+        )
+      ),
+    () => tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env)),
+    () =>
+      tvConfigFn.onRequestPost(
+        makeCtx(
+          req("https://vade.club/api/tv-config", {
+            method: "POST",
+            token: env.ADMIN_TOKEN,
+            body: { slides: [], qrCards: [] },
+          }),
+          env
+        )
+      ),
+  ];
+
+  for (const call of calls) {
+    const res = await call();
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    const text = await res.text();
+    assert.equal(text.includes("SQLITE"), false);
+    assert.equal(text.includes("D1"), false);
+  }
+});
+
+test("API-02: tv-config rejects Unicode whitespace obfuscated javascript: scheme in qrText", async () => {
+  const env = makeEnv();
+  const res = await tvConfigFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/tv-config", {
+        method: "POST",
+        token: env.ADMIN_TOKEN,
+        body: {
+          qrCards: [{ label: "Bad", qrText: "\u00A0\u200Bjavascript:alert(1)" }],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(res.status, 400);
+});

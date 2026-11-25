@@ -37,11 +37,17 @@ export async function onRequestGet(ctx) {
   }
 
   const db = env.DB;
-  await ensureSchema(db);
-  const [rows, source] = await db.batch([
-    db.prepare("SELECT id, name, zone, pos, state, since, seen, detail FROM pcs"),
-    db.prepare("SELECT seen, ttl FROM vade_source WHERE k = 'vade'"),
-  ]);
+  let rows;
+  let source;
+  try {
+    await ensureSchema(db);
+    [rows, source] = await db.batch([
+      db.prepare("SELECT id, name, zone, pos, state, since, seen, detail FROM pcs"),
+      db.prepare("SELECT seen, ttl FROM vade_source WHERE k = 'vade'"),
+    ]);
+  } catch {
+    return dbUnavailable();
+  }
   const results = rows.results || [];
   const vade = source.results?.[0];
 

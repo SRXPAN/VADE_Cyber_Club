@@ -4,5 +4,6 @@ node_modules/
 
 # Агент на ПК: збережені входи в лаунчери, стан і логи — тільки на ПК, ніколи в GitHub
 agent/club-logins/
+agent/secrets/
 agent/state/
 agent/logs/

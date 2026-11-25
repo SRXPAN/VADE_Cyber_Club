@@ -74,8 +74,8 @@ function isSafeQrText(v) {
   if (typeof v !== "string") return false;
   const cleaned = v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 500);
   if (!cleaned) return true;
-  // Перевірка без пробілів/керуючих символів захищає від обходу виду "java\tscript:"
-  const collapsed = v.replace(/[\u0000-\u0020\u007f]/g, "");
+  // Видаляємо будь-які пробільні й невидимі Unicode-символи, щоб заблокувати "\u00A0javascript:" або "java\tscript:"
+  const collapsed = v.replace(/[\s\u0000-\u0020\u007f\u200B-\u200D\uFEFF]/g, "");
   if (UNSAFE_URI_SCHEME_RE.test(collapsed)) return false;
   if (/:\/\//.test(collapsed) && (!HTTP_URL_RE.test(collapsed) || !HTTP_URL_RE.test(cleaned))) {
     return false;
@@ -212,12 +212,17 @@ export async function onRequestGet(ctx) {
   if (cached) return cached;
 
   const db = env.DB;
-  await ensureTvSchema(db);
-
-  const [metaRes, chunksRes] = await db.batch([
-    db.prepare("SELECT updated_at, total_bytes, chunk_count FROM tv_config_meta WHERE id = 1"),
-    db.prepare("SELECT data FROM tv_config_chunks ORDER BY idx ASC"),
-  ]);
+  let metaRes;
+  let chunksRes;
+  try {
+    await ensureTvSchema(db);
+    [metaRes, chunksRes] = await db.batch([
+      db.prepare("SELECT updated_at, total_bytes, chunk_count FROM tv_config_meta WHERE id = 1"),
+      db.prepare("SELECT data FROM tv_config_chunks ORDER BY idx ASC"),
+    ]);
+  } catch {
+    return dbUnavailable();
+  }
 
   const meta = metaRes.results?.[0];
   const chunks = chunksRes.results || [];
@@ -270,20 +275,24 @@ export async function onRequestPost(ctx) {
   }
 
   const db = env.DB;
-  await ensureTvSchema(db);
-  const stmts = [db.prepare("DELETE FROM tv_config_chunks")];
-  chunks.forEach((chunk, idx) => {
-    stmts.push(db.prepare("INSERT INTO tv_config_chunks (idx, data) VALUES (?1, ?2)").bind(idx, chunk));
-  });
-  stmts.push(
-    db
-      .prepare(
-        `INSERT OR REPLACE INTO tv_config_meta (id, updated_at, total_bytes, chunk_count)
-         VALUES (1, ?1, ?2, ?3)`
-      )
-      .bind(clean.updatedAt, totalBytes, chunks.length)
-  );
-  await db.batch(stmts);
+  try {
+    await ensureTvSchema(db);
+    const stmts = [db.prepare("DELETE FROM tv_config_chunks")];
+    chunks.forEach((chunk, idx) => {
+      stmts.push(db.prepare("INSERT INTO tv_config_chunks (idx, data) VALUES (?1, ?2)").bind(idx, chunk));
+    });
+    stmts.push(
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO tv_config_meta (id, updated_at, total_bytes, chunk_count)
+           VALUES (1, ?1, ?2, ?3)`
+        )
+        .bind(clean.updatedAt, totalBytes, chunks.length)
+    );
+    await db.batch(stmts);
+  } catch {
+    return dbUnavailable();
+  }
 
   runBackground(ctx, invalidateEdgeCache(request, ["/api/tv-config"]));
   return json(

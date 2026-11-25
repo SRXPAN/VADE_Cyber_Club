@@ -26,7 +26,8 @@
 
 - Допустимі тривалості: **60–720 хв** із кроком **30 хв** (ціле число).
 - Горизонт бронювання: від поточного моменту (допуск `-5 хв` на розбіжність годинників) до **+30 діб**.
-- Ціна рахується як `round((hourlyRatePln * durationMinutes / 60) * 100) / 100` виключно у `calculateBookingPrice()` на сервері.
+- Ціна рахується по 30-хвилинних інтервалах уздовж усього `[start_ts, end_ts)` виключно у `calculateBookingPrice()` на сервері, тому перетин межі будній/вихідний тарифікується пропорційно без заниження вартості.
+- Канонізація `pcId` та прив'язка зони (`resolveCanonicalPc`): довільні варіанти запису (`pc-18`, `PC-18`, `pc18`, `18`, `vade:18`) зводяться до єдиного ключа `pc-<номер>` (`pc-1`..`pc-29`), зона визначається виключно серверним довідником (ПК 18–19 -> `streamer`, решта -> `standard`), а невідповідність клієнтського `zone` відхиляється з `400 zone_mismatch`.
 
 ---
 
@@ -114,8 +115,8 @@ SQLite у D1 утримує блокування запису на час вик
    - Запит до `https://challenges.cloudflare.com/turnstile/v0/siteverify` з таймаутом 5 с, передачею `remoteip` з `CF-Connecting-IP`.
    - Відсутній секрет, таймаут, мережева помилка або `success !== true` -> блокування запиту.
 3. **Сувора валідація полів:**
-   - `pcId`: `^[A-Za-z0-9_-]{1,32}$`
-   - `zone`: тільки `"standard"` або `"streamer"`
+   - `pcId`: канонізація на сервері до `pc-1`..`pc-29` (`resolveCanonicalPc`); невідомі ПК відхиляються (`400`)
+   - `zone`: прив'язується серверно за номером ПК (`18`–`19` -> `streamer`, решта -> `standard`); передача чужої зони дає `400 zone_mismatch`
    - `startTs`: ціле число Unix seconds у межах `[now - 300, now + 30d]`
    - `durationMinutes`: ціле `60..720`, кратне `30`
    - `customerName`: `2..64` символи без керуючих символів (`[\u0000-\u001f\u007f]`)
@@ -135,12 +136,12 @@ SQLite у D1 утримує блокування запису на час вик
 
 ### Імпорт розкладу (`.xlsx` / Google Sheets -> система)
 
-1. **Перевірка magic bytes у `validateXlsxBuffer(bytes)`:**
-   - Приймається виключно ZIP local file header `50 4B 03 04` (`.xlsx` OpenXML).
-   - Негайно відхиляються старий формат OLE2 (`D0 CF 11 E0`, `.xls` із можливими макросами), виконувані файли (`4D 5A` MZ / ELF) та HTML/скриптові payload'и (`<html`, `<!doctype`, `<script`, `<svg`).
-   - Перевіряється наявність обов'язкових OpenXML-маркерів `xl/workbook.xml` та `[Content_Types].xml`.
-   - Забороняються `.xlsm` та макроси: наявність `vbaProject.bin` (case-insensitive) або `sheet.macroEnabled` у буфері призводить до відмови.
-   - Обмежується максимальний розмір файлу (за замовчуванням 10 МБ) для запобігання DoS/ZIP-бомбам.
+1. **Перевірка `.xlsx` та ZIP Central Directory у `await validateXlsxBuffer(bytes)`:**
+   - Приймається виключно ZIP local file header `50 4B 03 04` (`.xlsx` OpenXML) із валідним End of Central Directory (`50 4B 05 06`) і таблицею записів (`50 4B 01 02`).
+   - Негайно відхиляються старий формат OLE2 (`D0 CF 11 E0`, `.xls` із можливими макросами), виконувані файли (`4D 5A` MZ / ELF) та HTML/скриптові payload'и.
+   - У каталозі записів ZIP перевіряються відсутність path traversal (`../`, абсолютні шляхи), обов'язкова наявність `xl/workbook.xml` і `[Content_Types].xml`, блокуються `vbaProject.bin`, Excel 4.0 макроси (`xl/macrosheets/`), `xl/activeX/` та виконувані розширення (`.exe`/`.ps1`/`.vbs`/`.dll`/`.bin`).
+   - Вміст `[Content_Types].xml` декомпресується через `DecompressionStream("deflate-raw")` (або декодується зі STORE) із перевіркою на `macroEnabled`/`vbaProject`/`macrosheet`.
+   - Обмежується максимальний стиснутий (`10 МБ`) і розпакований (`50 МБ`, макс. коефіцієнт `100x`) розміри для запобігання DoS/ZIP-бомбам.
 2. **Принцип найменших привілеїв (Google Service Account & Cloudflare Access):**
    - Для автоматичної синхронізації з Google Sheets створюється окремий **Google Service Account** без доступу до корпоративного Google Drive.
    - Йому надається доступ **Editor** (або **Viewer** для імпорту) **лише до однієї конкретної таблиці** розкладу/бронювань (`drive.file` або прямий share одного Spreadsheet ID).

@@ -4,6 +4,7 @@ param(
     [string]$MasterSecret = '',
     [string]$Token = '',
     [string]$UpdateUser = '',
+    [switch]$AllowSystemUpdate,
     # За замовчуванням RemoteSigned (працює з локальними/підписаними скриптами).
     # Можна передати -ExecutionPolicy AllSigned (з локальним сертифікатом) або Bypass як fallback.
     [ValidateSet('RemoteSigned', 'AllSigned', 'Bypass', 'Unrestricted')]
@@ -298,10 +299,15 @@ for ($i = 1; ($i -le 3) -and (-not $ok); $i++) {
     } catch { Write-Host '      Неправильний пароль або в облікового запису немає пароля. Ще раз.' -ForegroundColor Yellow }
 }
 if (-not $ok) {
-    $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    Register-ScheduledTask -TaskPath $TaskPath -TaskName 'Update' -Action $a -Principal $p -Settings $upd -Force | Out-Null
-    Write-Host "      \VADE\Update — fallback від SYSTEM (ExecutionPolicy=$ExecutionPolicy). Для кращої ізоляції створіть окремого непривілейованого" -ForegroundColor Yellow
-    Write-Host '      користувача та запустіть install.ps1 -UpdateUser <Ім''яКористувача>.' -ForegroundColor Yellow
+    if ($AllowSystemUpdate) {
+        $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskPath $TaskPath -TaskName 'Update' -Action $a -Principal $p -Settings $upd -Force | Out-Null
+        Write-Host "      \VADE\Update — увімкнено від SYSTEM (-AllowSystemUpdate, ExecutionPolicy=$ExecutionPolicy)." -ForegroundColor Yellow
+    } else {
+        Write-Host '      \VADE\Update — НЕ зареєстровано (немає пароля непривілейованого акаунта; мовчазний fallback на SYSTEM вимкнено).' -ForegroundColor Yellow
+        Write-Host '      Створіть стандартного користувача (напр. VadeUpdater) і запустіть: install.ps1 -UpdateUser VadeUpdater' -ForegroundColor Yellow
+        Write-Host '      Або для режиму з Warmup від SYSTEM явно передайте -AllowSystemUpdate.' -ForegroundColor Yellow
+    }
 }
 
 # ---------------------------------------------------------------------

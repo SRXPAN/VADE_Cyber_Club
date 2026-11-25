@@ -418,8 +418,24 @@ function Get-ProbeInfo {
             continue
         }
         try {
-            $raw = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
-            if ([System.Text.Encoding]::UTF8.GetByteCount($raw) -gt 4096) { continue }
+            $fs = [System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try {
+                if (-not (Test-SafeNoReparsePoint $f.FullName)) { continue }
+                $buf = New-Object byte[] 4097
+                $totalRead = 0
+                while ($totalRead -lt 4097) {
+                    $chunk = $fs.Read($buf, $totalRead, 4097 - $totalRead)
+                    if ($chunk -le 0) { break }
+                    $totalRead += $chunk
+                }
+                if ($totalRead -le 0 -or $totalRead -gt 4096) {
+                    Write-Log "Пропущено probe-файл некоректного розміру ($totalRead байт): $($f.Name)" 'WARN'
+                    continue
+                }
+                $raw = [System.Text.Encoding]::UTF8.GetString($buf, 0, $totalRead)
+            } finally {
+                $fs.Dispose()
+            }
             $j = $raw | ConvertFrom-Json -ErrorAction Stop
         } catch { continue }
         if (-not $j -or ($j -is [System.Array])) { continue }
@@ -557,19 +573,38 @@ function Stop-ByName($Patterns) {
 function Remove-PathSafe([string]$Pattern, [switch]$Directory) {
     $parent = Split-Path -Path $Pattern -Parent
     if (-not $parent -or -not (Test-Path -LiteralPath $parent)) { return 0 }
+    if (-not (Test-SafeNoReparsePoint $parent)) {
+        Write-Log "Пропущено видалення через ReparsePoint у батьківській папці: $parent" 'WARN'
+        return 0
+    }
     $n = 0
     # Get-Item (а не Get-ChildItem): шаблон розгортається в самі файли/папки, а не в їхній вміст
     foreach ($item in Get-Item -Path $Pattern -Force -ErrorAction SilentlyContinue) {
         if ($Directory -ne $item.PSIsContainer) { continue }
         # точку з'єднання (junction) не відкриваємо — видаляємо лише саме посилання
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { & cmd.exe /c rmdir "$($item.FullName)" 2>&1 | Out-Null; $n++; continue }
-        try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop; $n++ } catch { }
+        if (-not (Test-SafeNoReparsePoint $item.FullName)) {
+            Write-Log "Пропущено видалення через ReparsePoint: $($item.FullName)" 'WARN'
+            continue
+        }
+        try {
+            if ($item.PSIsContainer) {
+                Remove-TreeSafe $item.FullName
+            } else {
+                Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
+            }
+            $n++
+        } catch { }
     }
     return $n
 }
 
 function Remove-IniSections([string]$File, $Sections) {
     if (-not (Test-Path -LiteralPath $File)) { return }
+    if (-not (Test-SafeNoReparsePoint $File)) {
+        Write-Log "Пропущено INI-очищення через ReparsePoint: $File" 'WARN'
+        return
+    }
     $lines = Get-Content -LiteralPath $File -ErrorAction SilentlyContinue
     $out = New-Object System.Collections.Generic.List[string]
     $skip = $false
@@ -577,12 +612,18 @@ function Remove-IniSections([string]$File, $Sections) {
         if ($line -match '^\s*\[(.+)\]\s*$') { $skip = @($Sections) -contains $Matches[1] }
         if (-not $skip) { $out.Add($line) }
     }
-    if ($out.Count -ne @($lines).Count) { [IO.File]::WriteAllLines($File, $out, (New-Object Text.UTF8Encoding($false))) }
+    if ($out.Count -ne @($lines).Count -and (Test-SafeNoReparsePoint $File)) {
+        [IO.File]::WriteAllLines($File, $out, (New-Object Text.UTF8Encoding($false)))
+    }
 }
 
 # Стерти блок "Name" { ... } з vdf-файлу Steam (напр. ConnectCache — збережені токени входу)
 function Remove-VdfBlocks([string]$File, $Blocks) {
     if (-not (Test-Path -LiteralPath $File)) { return }
+    if (-not (Test-SafeNoReparsePoint $File)) {
+        Write-Log "Пропущено VDF-очищення через ReparsePoint: $File" 'WARN'
+        return
+    }
     $text = Get-Content -LiteralPath $File -Raw -ErrorAction SilentlyContinue
     if (-not $text) { return }
     $changed = $false
@@ -605,7 +646,9 @@ function Remove-VdfBlocks([string]$File, $Blocks) {
             $changed = $true
         }
     }
-    if ($changed) { [IO.File]::WriteAllText($File, $text, (New-Object Text.UTF8Encoding($false))) }
+    if ($changed -and (Test-SafeNoReparsePoint $File)) {
+        [IO.File]::WriteAllText($File, $text, (New-Object Text.UTF8Encoding($false)))
+    }
 }
 
 # Реєстр кожного користувача: завантажені профілі — HKU\<SID>, решта — тимчасово підвантажуємо NTUSER.DAT
@@ -672,7 +715,7 @@ public static class VadeCred {
 foreach (`$f in @($list)) { [void][VadeCred]::Wipe(`$f) }
 "@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-    [void](Start-AsConsoleUser 'powershell.exe' "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand $encoded" 'WipeCredentials')
+    [void](Start-AsConsoleUser 'powershell.exe' "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -EncodedCommand $encoded" 'WipeCredentials')
 }
 
 function Clear-LauncherLogin($L) {
@@ -684,10 +727,16 @@ function Clear-LauncherLogin($L) {
         if (-not $r) { continue }
         foreach ($p in Expand-AgentPath $r.File) {
             if (-not (Test-Path -LiteralPath $p)) { continue }
+            if (-not (Test-SafeNoReparsePoint $p)) {
+                Write-Log "Пропущено TextReplace через ReparsePoint: $p" 'WARN'
+                continue
+            }
             $text = Get-Content -LiteralPath $p -Raw -ErrorAction SilentlyContinue
             if ($text) {
                 $new = [regex]::Replace($text, $r.Pattern, $r.Replace)
-                if ($new -ne $text) { [IO.File]::WriteAllText($p, $new, (New-Object Text.UTF8Encoding($false))) }
+                if ($new -ne $text -and (Test-SafeNoReparsePoint $p)) {
+                    [IO.File]::WriteAllText($p, $new, (New-Object Text.UTF8Encoding($false)))
+                }
             }
         }
     }

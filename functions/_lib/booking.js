@@ -22,12 +22,28 @@ export const ZONE_TARIFFS = Object.freeze({
   streamer: Object.freeze({ weekdayPln: 10, weekendPln: 13 }),
 });
 
-const PC_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+// Канонічна карта станцій за vade/club-map.js (ПК 18–19 — Streamer, решта 1..29 — Standard)
+export const STREAMER_PC_NUMBERS = new Set([18, 19]);
+export const MAX_CLUB_PC_NUMBER = 29;
+const CANONICAL_PC_RE = /^(?:(?:vade\s*:|pc\s*[-_]?)\s*)?(\d{1,2})$/i;
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 const PHONE_RE = /^\+?[0-9][0-9\s()-]{6,22}$/;
 const EMAIL_RE = /^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[A-Za-z]{2,24}$/;
 const TELEGRAM_RE = /^@[A-Za-z][A-Za-z0-9_]{3,31}$/;
 const FORMULA_TRIGGER_RE = /^[ \u00A0\u2000-\u200B\t\r\n]*[=+\-@\t\r\n]/;
+
+// Перетворює "pc-18", "PC-18", "pc18", "18", "vade:18" на єдиний канонічний ключ "pc-18" та серверно визначає зону
+export function resolveCanonicalPc(rawPcId) {
+  if (typeof rawPcId !== "string") return null;
+  const trimmed = rawPcId.trim();
+  if (!trimmed || trimmed.length > 32) return null;
+  const m = trimmed.match(CANONICAL_PC_RE);
+  if (!m) return null;
+  const num = Number.parseInt(m[1], 10);
+  if (!Number.isInteger(num) || num < 1 || num > MAX_CLUB_PC_NUMBER) return null;
+  const zone = STREAMER_PC_NUMBERS.has(num) ? "streamer" : "standard";
+  return { pcId: `pc-${num}`, pcNum: num, zone };
+}
 
 const BOOKINGS_SCHEMA = `CREATE TABLE IF NOT EXISTS bookings (
   id              TEXT PRIMARY KEY,
@@ -100,7 +116,8 @@ export function normalizeZone(zone) {
   return Object.hasOwn(ZONE_TARIFFS, normalized) ? normalized : "";
 }
 
-// Чистий серверний розрахунок вартості: клієнтські ціни ніколи не використовуються.
+// Чистий серверний розрахунок вартості з урахуванням 30-хвилинних інтервалів уздовж [startTs, endTs):
+// клієнтські ціни ніколи не використовуються, а перетин межі будній/вихідний рахується пропорційно.
 export function calculateBookingPrice(zone, durationMinutes, startTs = null) {
   const canonicalZone = normalizeZone(zone);
   if (!canonicalZone) {
@@ -116,9 +133,35 @@ export function calculateBookingPrice(zone, durationMinutes, startTs = null) {
   }
 
   const tariff = ZONE_TARIFFS[canonicalZone];
-  const isWeekend = startTs !== null && startTs !== undefined && isWeekendTariffEpoch(startTs);
-  const hourlyRatePln = isWeekend ? tariff.weekendPln : tariff.weekdayPln;
-  const totalPricePln = Math.round(((hourlyRatePln * durationMinutes) / 60) * 100) / 100;
+  const slots = durationMinutes / DURATION_STEP_MIN;
+
+  if (startTs === null || startTs === undefined || !Number.isSafeInteger(startTs)) {
+    const hourlyRatePln = tariff.weekdayPln;
+    const totalPricePln = Math.round(((hourlyRatePln * durationMinutes) / 60) * 100) / 100;
+    return {
+      ok: true,
+      zone: canonicalZone,
+      durationMinutes,
+      hourlyRatePln,
+      totalPricePln,
+      currency: "PLN",
+      tariffPeriod: "weekday",
+    };
+  }
+
+  let weekendSlots = 0;
+  let totalSum = 0;
+  for (let i = 0; i < slots; i += 1) {
+    const sliceTs = startTs + i * DURATION_STEP_MIN * 60;
+    const isWknd = isWeekendTariffEpoch(sliceTs);
+    if (isWknd) weekendSlots += 1;
+    totalSum += (isWknd ? tariff.weekendPln : tariff.weekdayPln) / 2;
+  }
+
+  const totalPricePln = Math.round(totalSum * 100) / 100;
+  const hourlyRatePln = Math.round((totalPricePln / (durationMinutes / 60)) * 100) / 100;
+  const tariffPeriod =
+    weekendSlots === 0 ? "weekday" : weekendSlots === slots ? "weekend" : "mixed";
 
   return {
     ok: true,
@@ -127,7 +170,7 @@ export function calculateBookingPrice(zone, durationMinutes, startTs = null) {
     hourlyRatePln,
     totalPricePln,
     currency: "PLN",
-    tariffPeriod: isWeekend ? "weekend" : "weekday",
+    tariffPeriod,
   };
 }
 
@@ -152,14 +195,22 @@ export function validateBookingPayload(raw, nowEpochSec = Math.floor(Date.now() 
     return { ok: false, code: "bad_payload", error: "Invalid booking payload" };
   }
 
-  if (typeof raw.pcId !== "string" || !PC_ID_RE.test(raw.pcId)) {
-    return { ok: false, code: "bad_pc_id", error: "Invalid PC identifier" };
+  const station = resolveCanonicalPc(raw.pcId);
+  if (!station) {
+    return { ok: false, code: "bad_pc_id", error: "Unknown or invalid PC identifier" };
   }
 
-  const zone = normalizeZone(raw.zone);
-  if (!zone) {
-    return { ok: false, code: "bad_zone", error: "Invalid zone" };
+  // Зона визначається виключно сервером за номером ПК; розбіжність із клієнтським zone відхиляється
+  if (raw.zone !== undefined && raw.zone !== null && String(raw.zone).trim() !== "") {
+    const requestedZone = normalizeZone(raw.zone);
+    if (!requestedZone) {
+      return { ok: false, code: "bad_zone", error: "Invalid zone" };
+    }
+    if (requestedZone !== station.zone) {
+      return { ok: false, code: "zone_mismatch", error: "Zone does not match selected PC" };
+    }
   }
+  const zone = station.zone;
 
   if (
     !Number.isSafeInteger(raw.startTs) ||
@@ -194,7 +245,7 @@ export function validateBookingPayload(raw, nowEpochSec = Math.floor(Date.now() 
   return {
     ok: true,
     data: {
-      pcId: raw.pcId,
+      pcId: station.pcId,
       zone,
       startTs: raw.startTs,
       endTs: raw.startTs + raw.durationMinutes * 60,
@@ -339,19 +390,92 @@ function toUint8Array(input) {
   return null;
 }
 
-function decodeLatin1(bytes) {
-  let out = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    out += String.fromCharCode(...slice);
-  }
-  return out;
+const ZIP_EOCD_SIG = 0x06054b50;
+const ZIP_CD_SIG = 0x02014b50;
+const ZIP_LFH_SIG = 0x04034b50;
+const DEFAULT_MAX_XLSX_UNCOMPRESSED = 50 * 1024 * 1024;
+const FORBIDDEN_XLSX_ENTRY_RE = /(?:^|\/)(?:vbaproject\.bin|macrosheets\/|dialogsheets\/|activex\/|[^/]+\.(?:bin|exe|dll|ps1|vbs|js|bat|cmd|scr|hta)$)/i;
+const TRAVERSAL_ENTRY_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)|^[\\/]|^[A-Za-z]:|\u0000/;
+
+function readUint16LE(bytes, offset) {
+  return bytes[offset] | (bytes[offset + 1] << 8);
 }
 
-// Перевірка буфера .xlsx: розмір, ZIP magic bytes (50 4B 03 04), відхилення OLE2 (.xls) / HTML / EXE
-// та заборона макросів (.xlsm / vbaProject.bin) із перевіркою OpenXML-маркерів у сирому буфері.
-export function validateXlsxBuffer(input, options = {}) {
+function readUint32LE(bytes, offset) {
+  return (
+    (bytes[offset] |
+      (bytes[offset + 1] << 8) |
+      (bytes[offset + 2] << 16) |
+      (bytes[offset + 3] << 24)) >>>
+    0
+  );
+}
+
+function findEocdOffset(bytes) {
+  const minOffset = Math.max(0, bytes.byteLength - (22 + 0xffff));
+  for (let i = bytes.byteLength - 22; i >= minOffset; i -= 1) {
+    if (readUint32LE(bytes, i) === ZIP_EOCD_SIG) {
+      const commentLen = readUint16LE(bytes, i + 20);
+      if (i + 22 + commentLen === bytes.byteLength) return i;
+    }
+  }
+  return -1;
+}
+
+async function readZipEntryText(bytes, entry, maxBytes) {
+  const off = entry.localHeaderOffset;
+  if (off + 30 > bytes.byteLength || readUint32LE(bytes, off) !== ZIP_LFH_SIG) {
+    return { ok: false, code: "invalid_zip", error: "Invalid ZIP local file header" };
+  }
+  const lNameLen = readUint16LE(bytes, off + 26);
+  const lExtraLen = readUint16LE(bytes, off + 28);
+  const dataStart = off + 30 + lNameLen + lExtraLen;
+  const dataEnd = dataStart + entry.compSize;
+  if (dataEnd > bytes.byteLength) {
+    return { ok: false, code: "invalid_zip", error: "Truncated ZIP entry data" };
+  }
+  const compressed = bytes.subarray(dataStart, dataEnd);
+  if (entry.method === 0) {
+    return { ok: true, text: new TextDecoder("utf-8", { fatal: false }).decode(compressed) };
+  }
+  if (entry.method === 8) {
+    if (typeof DecompressionStream !== "function") {
+      return { ok: false, code: "deflate_unsupported", error: "DEFLATE verification unavailable" };
+    }
+    try {
+      const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      const reader = stream.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel();
+            return { ok: false, code: "zip_bomb_rejected", error: "Decompressed entry exceeds limit" };
+          }
+          chunks.push(value);
+        }
+      }
+      const merged = new Uint8Array(total);
+      let pos = 0;
+      for (const c of chunks) {
+        merged.set(c, pos);
+        pos += c.byteLength;
+      }
+      return { ok: true, text: new TextDecoder("utf-8", { fatal: false }).decode(merged) };
+    } catch {
+      return { ok: false, code: "invalid_zip", error: "Corrupted DEFLATE entry" };
+    }
+  }
+  return { ok: false, code: "unsupported_compression", error: "Unsupported ZIP compression method" };
+}
+
+// Перевірка буфера .xlsx: magic bytes, розбір ZIP Central Directory, захист від path traversal/ZIP-бомб
+// та декомпресія [Content_Types].xml для виявлення стиснутих .xlsm / XLM-макросів / ActiveX.
+export async function validateXlsxBuffer(input, options = {}) {
   const bytes = toUint8Array(input);
   if (!bytes) {
     return { ok: false, code: "invalid_type", error: "Expected binary buffer" };
@@ -361,6 +485,10 @@ export function validateXlsxBuffer(input, options = {}) {
     Number.isSafeInteger(options.maxBytes) && options.maxBytes > MIN_XLSX_BYTES
       ? options.maxBytes
       : DEFAULT_MAX_XLSX_BYTES;
+  const maxUncompressed =
+    Number.isSafeInteger(options.maxUncompressedBytes) && options.maxUncompressedBytes > 1024
+      ? options.maxUncompressedBytes
+      : DEFAULT_MAX_XLSX_UNCOMPRESSED;
 
   if (bytes.byteLength < MIN_XLSX_BYTES) {
     return { ok: false, code: "file_too_small", error: "File is too small to be a valid .xlsx archive" };
@@ -384,17 +512,79 @@ export function validateXlsxBuffer(input, options = {}) {
     return { ok: false, code: "invalid_magic", error: "Invalid .xlsx ZIP signature" };
   }
 
-  const raw = decodeLatin1(bytes);
-  const lower = raw.toLowerCase();
-
-  // Відхиляємо макросні файли (.xlsm) та VBA-проєкти
-  if (lower.includes("vbaproject.bin") || lower.includes("sheet.macroenabled")) {
-    return { ok: false, code: "macros_rejected", error: "Macro-enabled workbooks (.xlsm) are not allowed" };
+  const eocdOffset = findEocdOffset(bytes);
+  if (eocdOffset < 0) {
+    return { ok: false, code: "invalid_zip", error: "Missing ZIP Central Directory" };
   }
 
-  if (!raw.includes("[Content_Types].xml") || !raw.includes("xl/workbook.xml")) {
+  const totalEntries = readUint16LE(bytes, eocdOffset + 10);
+  const cdSize = readUint32LE(bytes, eocdOffset + 12);
+  const cdOffset = readUint32LE(bytes, eocdOffset + 16);
+  if (totalEntries < 2 || cdOffset + cdSize > eocdOffset) {
+    return { ok: false, code: "invalid_zip", error: "Invalid ZIP Central Directory bounds" };
+  }
+
+  const utf8 = new TextDecoder("utf-8", { fatal: false });
+  const entries = new Map();
+  let cursor = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (cursor + 46 > cdOffset + cdSize || readUint32LE(bytes, cursor) !== ZIP_CD_SIG) {
+      return { ok: false, code: "invalid_zip", error: "Malformed ZIP Central Directory entry" };
+    }
+    const method = readUint16LE(bytes, cursor + 10);
+    const compSize = readUint32LE(bytes, cursor + 20);
+    const uncompSize = readUint32LE(bytes, cursor + 24);
+    const nameLen = readUint16LE(bytes, cursor + 28);
+    const extraLen = readUint16LE(bytes, cursor + 30);
+    const commentLen = readUint16LE(bytes, cursor + 32);
+    const localHeaderOffset = readUint32LE(bytes, cursor + 42);
+
+    const nameEnd = cursor + 46 + nameLen;
+    if (nameEnd + extraLen + commentLen > cdOffset + cdSize) {
+      return { ok: false, code: "invalid_zip", error: "Truncated ZIP entry header" };
+    }
+
+    const name = utf8.decode(bytes.subarray(cursor + 46, nameEnd));
+    if (!name || TRAVERSAL_ENTRY_RE.test(name)) {
+      return { ok: false, code: "path_traversal", error: "Unsafe entry path in archive" };
+    }
+
+    const normalizedName = name.replace(/\\/g, "/");
+    if (FORBIDDEN_XLSX_ENTRY_RE.test(normalizedName) || /^xl\/(?:macrosheets|activex)\//i.test(normalizedName)) {
+      return { ok: false, code: "macros_rejected", error: "Macro-enabled or active entries are not allowed" };
+    }
+
+    totalUncompressed += uncompSize;
+    if (
+      totalUncompressed > maxUncompressed ||
+      (compSize === 0 && uncompSize > 0) ||
+      (uncompSize > 1024 * 1024 && compSize > 0 && uncompSize / compSize > 100)
+    ) {
+      return { ok: false, code: "zip_bomb_rejected", error: "Archive exceeds decompression safety limits" };
+    }
+
+    entries.set(normalizedName, { method, compSize, uncompSize, localHeaderOffset });
+    cursor = nameEnd + extraLen + commentLen;
+  }
+
+  const contentTypesEntry = entries.get("[Content_Types].xml");
+  const workbookEntry = entries.get("xl/workbook.xml");
+  if (!contentTypesEntry || !workbookEntry) {
     return { ok: false, code: "missing_xlsx_entries", error: "Missing required OpenXML workbook entries" };
   }
 
-  return { ok: true, sizeBytes: bytes.byteLength };
+  const ctResult = await readZipEntryText(bytes, contentTypesEntry, 2 * 1024 * 1024);
+  if (!ctResult.ok) return ctResult;
+  const ctLower = ctResult.text.toLowerCase();
+  if (
+    ctLower.includes("macroenabled") ||
+    ctLower.includes("vbaproject") ||
+    ctLower.includes("macrosheet")
+  ) {
+    return { ok: false, code: "macros_rejected", error: "Macro-enabled workbooks (.xlsm / XLM) are not allowed" };
+  }
+
+  return { ok: true, sizeBytes: bytes.byteLength, entriesCount: entries.size };
 }

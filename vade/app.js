@@ -1783,7 +1783,8 @@
       const area = document.createElement("textarea");
       area.value = text;
       area.setAttribute("readonly", "");
-      area.style.cssText = "position:fixed;opacity:0;";
+      area.style.position = "fixed";
+      area.style.opacity = "0";
       host.appendChild(area);
       area.select();
       document.execCommand("copy");

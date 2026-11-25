@@ -3,5 +3,5 @@
 ' so the task restarts the helper if it is killed.
 Set sh = CreateObject("WScript.Shell")
 dir = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName)
-rc = sh.Run("powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & dir & "\vade-agent.ps1"" -Probe", 0, True)
+rc = sh.Run("powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File """ & dir & "\vade-agent.ps1"" -Probe", 0, True)
 WScript.Quit rc

@@ -60,22 +60,26 @@ export async function onRequestPost(ctx) {
   const detail = clip(body.detail, 200);
   const now = nowSec();
 
-  await ensureSchema(env.DB);
-  // since — коли ПК перейшов у поточний стан. Не змінюється, поки стан той самий.
-  await env.DB.prepare(
-    `INSERT INTO pcs (id, name, zone, pos, state, since, seen, detail)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
-     ON CONFLICT(id) DO UPDATE SET
-       name = excluded.name,
-       zone = excluded.zone,
-       pos = excluded.pos,
-       since = CASE WHEN pcs.state = excluded.state AND pcs.seen > ?6 - ?8 THEN pcs.since ELSE excluded.since END,
-       state = excluded.state,
-       seen = excluded.seen,
-       detail = excluded.detail`
-  )
-    .bind(id, name, zone, pos, state, now, detail, 600)
-    .run();
+  try {
+    await ensureSchema(env.DB);
+    // since — коли ПК перейшов у поточний стан. Не змінюється, поки стан той самий.
+    await env.DB.prepare(
+      `INSERT INTO pcs (id, name, zone, pos, state, since, seen, detail)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         zone = excluded.zone,
+         pos = excluded.pos,
+         since = CASE WHEN pcs.state = excluded.state AND pcs.seen > ?6 - ?8 THEN pcs.since ELSE excluded.since END,
+         state = excluded.state,
+         seen = excluded.seen,
+         detail = excluded.detail`
+    )
+      .bind(id, name, zone, pos, state, now, detail, 600)
+      .run();
+  } catch {
+    return dbUnavailable();
+  }
 
   runBackground(ctx, invalidateEdgeCache(request, ["/api/status"]));
   return json({ ok: true, now }, 200, { "Cache-Control": "no-store" });
@@ -92,8 +96,13 @@ export async function onRequestDelete(ctx) {
   const id = new URL(request.url).searchParams.get("id") || "";
   if (!ID_RE.test(id)) return errorJson("bad_id", "Invalid id", 400);
 
-  await ensureSchema(env.DB);
-  const result = await env.DB.prepare("DELETE FROM pcs WHERE id = ?1").bind(id).run();
+  let result;
+  try {
+    await ensureSchema(env.DB);
+    result = await env.DB.prepare("DELETE FROM pcs WHERE id = ?1").bind(id).run();
+  } catch {
+    return dbUnavailable();
+  }
 
   runBackground(ctx, invalidateEdgeCache(request, ["/api/status"]));
   return json({ ok: true, deleted: result.meta?.changes ?? 0 }, 200, { "Cache-Control": "no-store" });

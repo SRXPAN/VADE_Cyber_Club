@@ -78,43 +78,48 @@ export async function onRequestPost(ctx) {
   const db = env.DB;
   const now = nowSec();
   const ttl = ttlFor(request);
-  await ensureSchema(db);
-  const [source, existing] = await db.batch([
-    db.prepare("SELECT seen, ttl FROM vade_source WHERE k = 'vade'"),
-    db.prepare("SELECT id, name, zone, pos, state, since FROM pcs WHERE substr(id, 1, 5) = ?1").bind(VADE_PREFIX),
-  ]);
-  const src = source.results?.[0];
-  const wasStale = !src || now - src.seen > src.ttl;
+  let writes;
+  try {
+    await ensureSchema(db);
+    const [source, existing] = await db.batch([
+      db.prepare("SELECT seen, ttl FROM vade_source WHERE k = 'vade'"),
+      db.prepare("SELECT id, name, zone, pos, state, since FROM pcs WHERE substr(id, 1, 5) = ?1").bind(VADE_PREFIX),
+    ]);
+    const src = source.results?.[0];
+    const wasStale = !src || now - src.seen > src.ttl;
 
-  const old = new Map((existing.results || []).map((row) => [row.id, row]));
-  const writes = [];
-  for (const pc of pcs.values()) {
-    const prev = old.get(pc.id);
-    old.delete(pc.id);
-    const sameState = !!prev && !wasStale && prev.state === pc.state;
-    if (sameState && prev.name === pc.name && prev.zone === pc.zone && prev.pos === pc.pos) continue;
+    const old = new Map((existing.results || []).map((row) => [row.id, row]));
+    writes = [];
+    for (const pc of pcs.values()) {
+      const prev = old.get(pc.id);
+      old.delete(pc.id);
+      const sameState = !!prev && !wasStale && prev.state === pc.state;
+      if (sameState && prev.name === pc.name && prev.zone === pc.zone && prev.pos === pc.pos) continue;
+      writes.push(
+        db
+          .prepare(
+            `INSERT INTO pcs (id, name, zone, pos, state, since, seen, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'Vade Launcher')
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name, zone = excluded.zone, pos = excluded.pos, state = excluded.state,
+               since = excluded.since, seen = excluded.seen, detail = excluded.detail`
+          )
+          .bind(pc.id, pc.name, pc.zone, pc.pos, pc.state, sameState ? prev.since : now, now)
+      );
+    }
+    for (const id of old.keys()) writes.push(db.prepare("DELETE FROM pcs WHERE id = ?1").bind(id));
     writes.push(
       db
         .prepare(
-          `INSERT INTO pcs (id, name, zone, pos, state, since, seen, detail)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'Vade Launcher')
-           ON CONFLICT(id) DO UPDATE SET
-             name = excluded.name, zone = excluded.zone, pos = excluded.pos, state = excluded.state,
-             since = excluded.since, seen = excluded.seen, detail = excluded.detail`
+          `INSERT INTO vade_source (k, seen, ttl, updated) VALUES ('vade', ?1, ?2, ?3)
+           ON CONFLICT(k) DO UPDATE SET seen = excluded.seen, ttl = excluded.ttl, updated = excluded.updated`
         )
-        .bind(pc.id, pc.name, pc.zone, pc.pos, pc.state, sameState ? prev.since : now, now)
+        .bind(now, ttl, updatedMs)
     );
+    await db.batch(writes);
+  } catch {
+    return dbUnavailable();
   }
-  for (const id of old.keys()) writes.push(db.prepare("DELETE FROM pcs WHERE id = ?1").bind(id));
-  writes.push(
-    db
-      .prepare(
-        `INSERT INTO vade_source (k, seen, ttl, updated) VALUES ('vade', ?1, ?2, ?3)
-         ON CONFLICT(k) DO UPDATE SET seen = excluded.seen, ttl = excluded.ttl, updated = excluded.updated`
-      )
-      .bind(now, ttl, updatedMs)
-  );
-  await db.batch(writes);
 
   runBackground(ctx, invalidateEdgeCache(request, ["/api/status", "/api/club-status"]));
   return json({ ok: true, pcs: pcs.size, written: writes.length - 1 }, 200, { "Cache-Control": "no-store" });

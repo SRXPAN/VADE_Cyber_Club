@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { deflateRawSync } from "node:zlib";
 
 import { derivePcToken, resetAuthRateLimitForTests } from "../functions/_lib/auth.js";
 import {
@@ -203,11 +204,11 @@ function baseEnv(db, overrides = {}) {
     BOOKING_ENABLED: "true",
     TURNSTILE_SECRET_KEY: "test-turnstile-secret",
     TURNSTILE_FETCH: makeTurnstileFetch(true, true),
-    ADMIN_TOKEN: "admin-secret-token-123",
-    VADE_TOKEN: "vade-secret-token-456",
-    BOOKING_ADMIN_TOKEN: "booking-admin-secret-789",
-    AGENT_TOKEN: "agent-secret-token-000",
-    AGENT_MASTER: "master-hmac-secret",
+    ADMIN_TOKEN: "test-admin-token-123",
+    VADE_TOKEN: "test-vade-token-456",
+    BOOKING_ADMIN_TOKEN: "test-booking-admin-token-789",
+    AGENT_TOKEN: "test-agent-token-000",
+    AGENT_MASTER: "test-master-hmac",
     ...overrides,
   };
 }
@@ -537,47 +538,220 @@ test("escapeSpreadsheetCell and bookingsToCsv neutralize formula injection paylo
   assert.ok(csv.endsWith("\r\n"));
 });
 
-test("validateXlsxBuffer accepts valid OpenXML ZIP and rejects OLE2 / HTML / EXE / xlsm macros", () => {
+// Допоміжний генератор реального ZIP-буфера з Local File Headers, Central Directory та EOCD
+function buildZipBuffer(entries) {
+  const enc = new TextEncoder();
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name);
+    const rawBytes = typeof entry.data === "string" ? enc.encode(entry.data) : entry.data;
+    const method = entry.deflate ? 8 : 0;
+    const compBytes = entry.deflate ? new Uint8Array(deflateRawSync(rawBytes)) : rawBytes;
+
+    const lfh = new Uint8Array(30 + nameBytes.length);
+    const ldv = new DataView(lfh.buffer);
+    ldv.setUint32(0, 0x04034b50, true);
+    ldv.setUint16(4, 20, true);
+    ldv.setUint16(8, method, true);
+    ldv.setUint32(18, compBytes.length, true);
+    ldv.setUint32(22, rawBytes.length, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    lfh.set(nameBytes, 30);
+
+    const cdh = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(cdh.buffer);
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(10, method, true);
+    cdv.setUint32(20, compBytes.length, true);
+    cdv.setUint32(24, rawBytes.length, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint32(42, offset, true);
+    cdh.set(nameBytes, 46);
+
+    localParts.push(lfh, compBytes);
+    cdParts.push(cdh);
+    offset += lfh.length + compBytes.length;
+  }
+
+  const cdSize = cdParts.reduce((s, b) => s + b.length, 0);
+  const eocd = new Uint8Array(22);
+  const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054b50, true);
+  edv.setUint16(8, entries.length, true);
+  edv.setUint16(10, entries.length, true);
+  edv.setUint32(12, cdSize, true);
+  edv.setUint32(16, offset, true);
+
+  const totalLen = offset + cdSize + eocd.length;
+  const out = new Uint8Array(totalLen);
+  let cursor = 0;
+  for (const part of [...localParts, ...cdParts, eocd]) {
+    out.set(part, cursor);
+    cursor += part.length;
+  }
+  return out;
+}
+
+test("BOOKING-01/03: canonical pcId prevents zone spoof and non-canonical double booking, slice tariff bills mixed boundary", async () => {
+  const db = createBookingMockDb();
+  const startTs = futureSlotTs(14400);
+  const env = baseEnv(db);
+
+  // Спроба забронювати Streamer ПК #18 із клієнтським zone: 'standard' має відхилятися (400 zone_mismatch)
+  const spoofRes = await bookFn.onRequestPost({
+    request: makeBookRequest({
+      pcId: "pc-18",
+      zone: "standard",
+      startTs,
+      durationMinutes: 60,
+      customerName: "Attacker",
+      contact: "+48500100200",
+      gdprConsent: true,
+      turnstileToken: "valid-token",
+    }),
+    env,
+  });
+  assert.equal(spoofRes.status, 400);
+  assert.equal((await spoofRes.json()).code, "zone_mismatch");
+
+  // Невідомий ПК відхиляється
+  const unknownRes = await bookFn.onRequestPost({
+    request: makeBookRequest({
+      pcId: "pc-99",
+      zone: "standard",
+      startTs,
+      durationMinutes: 60,
+      customerName: "Attacker",
+      contact: "+48500100200",
+      gdprConsent: true,
+      turnstileToken: "valid-token",
+    }),
+    env,
+  });
+  assert.equal(unknownRes.status, 400);
+  assert.equal((await unknownRes.json()).code, "bad_pc_id");
+
+  // Законне бронювання pc-18 без передачі zone визначає 'streamer' серверно
+  const okRes = await bookFn.onRequestPost({
+    request: makeBookRequest({
+      pcId: "pc-18",
+      startTs,
+      durationMinutes: 60,
+      customerName: "Real Player",
+      contact: "player@example.com",
+      gdprConsent: true,
+      turnstileToken: "valid-token",
+    }),
+    env,
+  });
+  assert.equal(okRes.status, 201);
+  const okBody = await okRes.json();
+  assert.equal(okBody.booking.pcId, "pc-18");
+  assert.equal(okBody.booking.zone, "streamer");
+
+  // Спроба обійти double-booking через PC-18, pc18, vade:18, 18 дає 409 slot_conflict
+  for (const alias of ["PC-18", "pc18", "vade:18", "18"]) {
+    const dupRes = await bookFn.onRequestPost({
+      request: makeBookRequest({
+        pcId: alias,
+        startTs,
+        durationMinutes: 60,
+        customerName: "Second Player",
+        contact: "second@example.com",
+        gdprConsent: true,
+        turnstileToken: "valid-token",
+      }),
+      env,
+    });
+    assert.equal(dupRes.status, 409);
+    assert.equal((await dupRes.json()).code, "slot_conflict");
+  }
+
+  // BOOKING-03: перетин четвер 23:30 -> п'ятниця 01:30 Europe/Warsaw (зимовий час CET +01:00)
+  // 2026-11-26T22:30:00Z = Четвер 23:30 Warsaw; 120 хв = 1 слот Чт (3.5 PLN) + 3 слоти Пт (3 * 5 = 15 PLN) = 18.5 PLN
+  const thu2330Warsaw = Math.floor(Date.parse("2026-11-26T22:30:00Z") / 1000);
+  const mixedPrice = calculateBookingPrice("standard", 120, thu2330Warsaw);
+  assert.equal(mixedPrice.ok, true);
+  assert.equal(mixedPrice.tariffPeriod, "mixed");
+  assert.equal(mixedPrice.totalPricePln, 18.5);
+});
+
+test("validateXlsxBuffer verifies ZIP Central Directory + DEFLATE and rejects OLE2 / HTML / EXE / macros / traversal", async () => {
   const enc = new TextEncoder();
 
-  // Валідний мінімальний ZIP-буфер з magic bytes 50 4B 03 04 та необхідними XML-маркерами
-  const validHeader = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
-  const validEntries = enc.encode("[Content_Types].xml\0xl/workbook.xml\0xl/worksheets/sheet1.xml");
-  const validXlsx = new Uint8Array(validHeader.length + validEntries.length);
-  validXlsx.set(validHeader, 0);
-  validXlsx.set(validEntries, validHeader.length);
-  assert.equal(validateXlsxBuffer(validXlsx).ok, true);
+  // Валідний OpenXML без стиснення і зі стисненням DEFLATE
+  const validStore = buildZipBuffer([
+    { name: "[Content_Types].xml", data: '<Types><Override ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>' },
+    { name: "xl/workbook.xml", data: "<workbook/>" },
+    { name: "xl/worksheets/sheet1.xml", data: "<worksheet/>" },
+  ]);
+  assert.equal((await validateXlsxBuffer(validStore)).ok, true);
 
-  // .xlsm із vbaProject.bin відхиляється
-  const macroPayload = enc.encode("[Content_Types].xml\0xl/workbook.xml\0xl/vbaProject.bin");
-  const xlsm = new Uint8Array(validHeader.length + macroPayload.length);
-  xlsm.set(validHeader, 0);
-  xlsm.set(macroPayload, validHeader.length);
-  const macroRes = validateXlsxBuffer(xlsm);
-  assert.equal(macroRes.ok, false);
-  assert.equal(macroRes.code, "macros_rejected");
+  const validDeflate = buildZipBuffer([
+    { name: "[Content_Types].xml", data: '<Types><Override ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>', deflate: true },
+    { name: "xl/workbook.xml", data: "<workbook/>", deflate: true },
+  ]);
+  assert.equal((await validateXlsxBuffer(validDeflate)).ok, true);
+
+  // Стиснутий [Content_Types].xml із sheet.macroEnabled відхиляється!
+  const compressedXlsm = buildZipBuffer([
+    { name: "[Content_Types].xml", data: '<Types><Override ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/></Types>', deflate: true },
+    { name: "xl/workbook.xml", data: "<workbook/>", deflate: true },
+  ]);
+  assert.equal((await validateXlsxBuffer(compressedXlsm)).code, "macros_rejected");
+
+  // Excel 4.0 macrosheet (xl/macrosheets/sheet1.xml) відхиляється!
+  const xlm = buildZipBuffer([
+    { name: "[Content_Types].xml", data: "<Types/>" },
+    { name: "xl/workbook.xml", data: "<workbook/>" },
+    { name: "xl/macrosheets/sheet1.xml", data: "<macrosheet/>" },
+  ]);
+  assert.equal((await validateXlsxBuffer(xlm)).code, "macros_rejected");
+
+  // ActiveX та vbaProject.bin відхиляються
+  const activeX = buildZipBuffer([
+    { name: "[Content_Types].xml", data: "<Types/>" },
+    { name: "xl/workbook.xml", data: "<workbook/>" },
+    { name: "xl/activeX/activeX1.xml", data: "<ocx/>" },
+  ]);
+  assert.equal((await validateXlsxBuffer(activeX)).code, "macros_rejected");
+
+  const xlsmVba = buildZipBuffer([
+    { name: "[Content_Types].xml", data: "<Types/>" },
+    { name: "xl/workbook.xml", data: "<workbook/>" },
+    { name: "xl/vbaProject.bin", data: "VBA" },
+  ]);
+  assert.equal((await validateXlsxBuffer(xlsmVba)).code, "macros_rejected");
+
+  // Path traversal у ZIP entry відхиляється
+  const traversal = buildZipBuffer([
+    { name: "[Content_Types].xml", data: "<Types/>" },
+    { name: "../evil.xml", data: "<x/>" },
+  ]);
+  assert.equal((await validateXlsxBuffer(traversal)).code, "path_traversal");
 
   // OLE2 (.xls) D0 CF 11 E0 відхиляється
   const ole2 = new Uint8Array(64);
   ole2.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0);
-  const oleRes = validateXlsxBuffer(ole2);
-  assert.equal(oleRes.ok, false);
-  assert.equal(oleRes.code, "ole2_rejected");
+  assert.equal((await validateXlsxBuffer(ole2)).code, "ole2_rejected");
 
-  // HTML payload відхиляється
-  const html = enc.encode("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>");
-  assert.equal(validateXlsxBuffer(html).ok, false);
-
-  // EXE (MZ) payload відхиляється
+  // HTML та EXE відхиляються
+  assert.equal((await validateXlsxBuffer(enc.encode("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>"))).ok, false);
   const exe = new Uint8Array(64);
   exe.set([0x4d, 0x5a, 0x90, 0x00], 0);
-  assert.equal(validateXlsxBuffer(exe).code, "executable_rejected");
+  assert.equal((await validateXlsxBuffer(exe)).code, "executable_rejected");
 
-  // ZIP без xl/workbook.xml відхиляється
-  const plainZip = new Uint8Array(validHeader.length + 32);
-  plainZip.set(validHeader, 0);
-  plainZip.set(enc.encode("random.txt"), validHeader.length);
-  assert.equal(validateXlsxBuffer(plainZip).code, "missing_xlsx_entries");
+  // Валідний ZIP без xl/workbook.xml відхиляється
+  const plainZip = buildZipBuffer([
+    { name: "random.txt", data: "hello" },
+    { name: "other.txt", data: "world" },
+  ]);
+  assert.equal((await validateXlsxBuffer(plainZip)).code, "missing_xlsx_entries");
 });
 
 test("D1 failures do not leak internal database details in responses", async () => {

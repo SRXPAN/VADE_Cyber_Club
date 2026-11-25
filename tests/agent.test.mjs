@@ -137,15 +137,39 @@ test('H3 та N1: Test-SafeNoReparsePoint і валідація probe-*.json', (
 
   const warmupFn = extractFunctionBody(agent, 'Update-ViaWarmup');
   assert.match(warmupFn, /Test-SafeNoReparsePoint/);
+
+  // AGENT-01: перевірки ReparsePoint у Remove-PathSafe, INI/VDF/TextReplace та FileStream у Get-ProbeInfo
+  const removePathFn = extractFunctionBody(agent, 'Remove-PathSafe');
+  assert.match(removePathFn, /Test-SafeNoReparsePoint\s+\$parent/);
+  assert.match(removePathFn, /Remove-TreeSafe/);
+
+  const removeIniFn = extractFunctionBody(agent, 'Remove-IniSections');
+  assert.match(removeIniFn, /Test-SafeNoReparsePoint\s+\$File/);
+
+  const removeVdfFn = extractFunctionBody(agent, 'Remove-VdfBlocks');
+  assert.match(removeVdfFn, /Test-SafeNoReparsePoint\s+\$File/);
+
+  const clearLauncherFn = extractFunctionBody(agent, 'Clear-LauncherLogin');
+  assert.match(clearLauncherFn, /Test-SafeNoReparsePoint\s+\$p/);
+
+  assert.match(probeFn, /IO\.File\]::Open/);
 });
 
-test('H4: мінімізація привілеїв \\VADE\\Update і безпечний ExecutionPolicy', () => {
+test('H4 & AGENT-02: мінімізація привілеїв \\VADE\\Update, RemoteSigned у probe.vbs і secrets у .gitignore', () => {
   const install = readAgentFile('install.ps1');
   const readme = readAgentFile('README.md');
+  const probeVbs = readAgentFile('probe.vbs');
+  const agent = readAgentFile('vade-agent.ps1');
+  const gitignore = fs.readFileSync(path.join(repoRoot, '.gitignore'), 'utf8');
 
   assert.match(install, /\[string\]\$UpdateUser\s*=\s*''/);
+  assert.match(install, /\[switch\]\$AllowSystemUpdate/);
+  assert.match(install, /if \(\$AllowSystemUpdate\)/);
   assert.match(install, /\[string\]\$ExecutionPolicy\s*=\s*'RemoteSigned'/);
   assert.match(install, /-RunLevel\s+Limited/);
+  assert.doesNotMatch(probeVbs, /-ExecutionPolicy\s+Bypass/i);
+  assert.doesNotMatch(extractFunctionBody(agent, 'Clear-UserCredentials'), /-ExecutionPolicy\s+Bypass/i);
+  assert.match(gitignore, /agent\/secrets\//);
   const updateBlockMatch = install.match(/Register-ScheduledTask\s+-TaskPath\s+\$TaskPath\s+-TaskName\s+'Update'[\s\S]*?Out-Null/);
   assert.ok(updateBlockMatch, 'Не знайдено реєстрацію \\VADE\\Update');
   assert.doesNotMatch(
