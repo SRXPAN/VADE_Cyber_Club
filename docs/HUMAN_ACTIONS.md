@@ -22,11 +22,15 @@
 
 Модуль автентифікації [`functions/_lib/auth.js`](../functions/_lib/auth.js) розділяє ролі та підтримує per-PC HMAC-токени:
 
-- **`AGENT_MASTER`** — майстер-секрет для обчислення унікального токена кожного ПК (`HMAC-SHA256("vade-pc-v1:" + pcId, AGENT_MASTER)`), використовується агентом у `POST /api/report`.
-- **`ADMIN_TOKEN`** — адміністративний токен (`DELETE /api/report`, `POST /api/club-status`, `POST /api/tv-config`, розкриття `seen`/`detail` у `GET /api/status`).
-- **`VADE_TOKEN`** — окремий токен для Vade Launcher (приймається адмін-ендпоінтами та авторизованим `GET /api/status`).
+- **`AGENT_MASTER`** — майстер-секрет для обчислення унікального токена кожного ПК (`HMAC-SHA256("vade-pc-v1:" + pcId, AGENT_MASTER)`), використовується агентом у `POST /api/report`. Додається **лише як Secret** у Cloudflare або через `wrangler pages secret put`.
+- **`ADMIN_TOKEN`** — адміністративний токен (`DELETE /api/report`, `POST /api/club-status`, `POST /api/tv-config`, розкриття `seen`/`detail` у `GET /api/status`). Додається **лише як Secret**.
+- **`VADE_TOKEN`** — окремий токен для Vade Launcher (приймається адмін-ендпоінтами та авторизованим `GET /api/status`). Додається **лише як Secret**.
 - **`AGENT_TOKEN`** — застарілий (legacy) спільний токен, який потрібно **повністю видалити** після оновлення всіх ПК.
-- **`LEGACY_TOKENS`** — перехідний прапорець (`"true"` на час міграції, `"false"` після оновлення всіх ПК).
+- **`LEGACY_TOKENS`** — перехідний прапорець (`"true"` на час міграції, `"false"` після оновлення всіх ПК). Оскільки це не секрет, він керується **виключно в [`wrangler.toml`](../wrangler.toml)** (`[vars]`), а не в панелі Cloudflare!
+
+> [!WARNING]
+> **Перед злиттям цього PR (перевірка конфлікту імен):**
+> Якщо ви вже створювали змінну або секрет **`LEGACY_TOKENS`** у панелі Cloudflare (**Settings → Variables and Secrets**), обов'язково **видаліть її з панелі Cloudflare ПЕРЕД злиттям PR**, інакше виникне конфлікт із `[vars]` у `wrangler.toml`. Усі секрети (`AGENT_MASTER`, `ADMIN_TOKEN`, `VADE_TOKEN`, `BOOKING_ADMIN_TOKEN`, `TURNSTILE_SECRET_KEY`) і надалі задаються **лише** через панель Cloudflare або `npx wrangler pages secret put`, і ніколи — у `wrangler.toml`.
 
 **Кроки:**
 
@@ -41,17 +45,22 @@
    ```bash
    node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    ```
-2. У Cloudflare Dashboard → **Workers & Pages → vade-cyber-club → Settings → Variables and Secrets** (або через `wrangler`) додайте **Production** секрети:
+2. У Cloudflare Dashboard → **Workers & Pages → vade-cyber-club → Settings → Variables and Secrets** (або через `wrangler`) додайте **Production** (і за потреби Preview) **лише секрети**:
    ```bash
    npx wrangler pages secret put AGENT_MASTER
    npx wrangler pages secret put ADMIN_TOKEN
    npx wrangler pages secret put VADE_TOKEN
    ```
-3. На час поетапного оновлення клубних ПК тимчасово залиште `LEGACY_TOKENS=true` (і старий `AGENT_TOKEN`, якщо частина ПК ще працює на старій версії агента).
-4. **Після завершення кроку 2 на всіх ПК клубу:**
+   *(Змінну `LEGACY_TOKENS = "true"` уже прописано у `wrangler.toml` у секції `[vars]`, тому додавати її в панелі не потрібно.)*
+3. На час поетапного оновлення клубних ПК у `wrangler.toml` залишається `LEGACY_TOKENS = "true"` (і старий секрет `AGENT_TOKEN` у Cloudflare, якщо частина ПК ще працює на старій версії агента).
+4. **Після завершення оновлення (крок 2) на всіх ПК клубу — як вимкнути legacy:**
    - Перевірте, що всі ПК звітують через per-PC HMAC без помилок `401`.
-   - Видаліть старий `AGENT_TOKEN` (`npx wrangler pages secret delete AGENT_TOKEN` або через панель Cloudflare).
-   - Установіть змінну оточення `LEGACY_TOKENS=false` у Cloudflare Pages та зробіть повторний деплой.
+   - Вимкніть старі токени через PR у [`wrangler.toml`](../wrangler.toml) (змінюється в `wrangler.toml` через PR `"true"` → `"false"`, після чого деплой Cloudflare Pages відбувається автоматично):
+     1. Відкрийте файл `wrangler.toml` у репозиторії на GitHub.
+     2. Натисніть значок олівця (**Edit this file**).
+     3. У секції `[vars]` замініть `LEGACY_TOKENS = "true"` на `LEGACY_TOKENS = "false"`.
+     4. Створіть гілку та **Pull Request** → злийте PR у `main` → дочекайтеся завершення автоматичного деплою Cloudflare Pages.
+   - Переконайтеся, що старі запити з `AGENT_TOKEN` почали отримувати `401`, і після цього видаліть старий секрет `AGENT_TOKEN` (`npx wrangler pages secret delete AGENT_TOKEN` або через панель Cloudflare).
 5. Оновіть токен у налаштуваннях Vade Launcher на головному ПК (використовуйте `VADE_TOKEN` або `ADMIN_TOKEN`, ніколи не використовуйте `AGENT_MASTER`).
 
 ---
@@ -128,11 +137,10 @@
 
 1. У Cloudflare Dashboard → **Turnstile → Add Widget** створіть віджет для домену сайту (режим *Managed*).
 2. Скопіюйте **Site Key** і **Secret Key**.
-3. Додайте змінні у Cloudflare Pages (**Settings → Variables and Secrets**):
-   - `TURNSTILE_SITE_KEY`
+3. Додайте **секретні** змінні у Cloudflare Pages (**Settings → Variables and Secrets** або `npx wrangler pages secret put`):
    - `TURNSTILE_SECRET_KEY` (тип **Secret**)
    - `BOOKING_ADMIN_TOKEN` (тип **Secret**, окремий токен для адмінки бронювань)
-   - `BOOKING_ENABLED` (`"false"` до завершення перевірок, `"true"` після запуску)
+   Несекретні прапорці/ключі (`TURNSTILE_SITE_KEY`, `BOOKING_ENABLED = "false"` / `"true"`) керуються у [`wrangler.toml`](../wrangler.toml) в блоці `[vars]` через PR (із автоматичним деплоєм Cloudflare Pages).
 4. Для локальної розробки скопіюйте `.dev.vars.example` у `.dev.vars` і вставте тестові значення Turnstile (ніколи не комітьте `.dev.vars`).
 
 ---

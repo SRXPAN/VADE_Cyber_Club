@@ -1,6 +1,6 @@
 // GET /api/status — стан усіх ПК для сайту.
 // Публічний запит без Authorization кешується на edge і не містить seen/detail.
-// Із валідним Authorization (ADMIN_TOKEN, VADE_TOKEN, або AGENT_TOKEN поки LEGACY_TOKENS !== "false")
+// Із валідним Authorization (ADMIN_TOKEN, VADE_TOKEN, або AGENT_TOKEN коли LEGACY_TOKENS === "true")
 // повертає також detail і seen із Cache-Control: no-store.
 
 import {

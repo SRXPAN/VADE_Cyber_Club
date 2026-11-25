@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   derivePcToken,
@@ -244,8 +247,8 @@ test("POST /api/report accepts per-PC HMAC token for matching pcId and rejects o
   assert.ok(otherPcRes.status === 401 || otherPcRes.status === 403);
 });
 
-test("LEGACY_TOKENS controls fallback for AGENT_TOKEN / VADE_TOKEN on /api/report and /api/status", async () => {
-  const envLegacyOn = makeEnv();
+test("LEGACY_TOKENS controls fallback fail-closed (requires exact string 'true') on /api/report and /api/status", async () => {
+  const envLegacyOn = makeEnv({ LEGACY_TOKENS: "true" });
   const resOn = await reportFn.onRequestPost(
     makeCtx(
       req("https://vade.club/api/report", {
@@ -266,35 +269,40 @@ test("LEGACY_TOKENS controls fallback for AGENT_TOKEN / VADE_TOKEN on /api/repor
   assert.ok("seen" in statusOnData.pcs[0]);
   assert.ok("detail" in statusOnData.pcs[0]);
 
-  const envLegacyOff = makeEnv({ LEGACY_TOKENS: "false" });
-  const resOffAgent = await reportFn.onRequestPost(
-    makeCtx(
-      req("https://vade.club/api/report", {
-        method: "POST",
-        token: envLegacyOff.AGENT_TOKEN,
-        body: { id: "pc05", state: "free" },
-      }),
-      envLegacyOff
-    )
-  );
-  assert.equal(resOffAgent.status, 401);
+  // Fail-closed: за відсутності LEGACY_TOKENS або будь-якого значення окрім точного рядка "true" старі токени відхиляються
+  for (const val of [undefined, "false", false, true, "1", "yes", "TRUE", ""]) {
+    resetAuthRateLimitForTests();
+    const envClosed = makeEnv(val === undefined ? {} : { LEGACY_TOKENS: val });
 
-  const resOffVade = await reportFn.onRequestPost(
-    makeCtx(
-      req("https://vade.club/api/report", {
-        method: "POST",
-        token: envLegacyOff.VADE_TOKEN,
-        body: { id: "pc05", state: "free" },
-      }),
-      envLegacyOff
-    )
-  );
-  assert.equal(resOffVade.status, 401);
+    const resOffAgent = await reportFn.onRequestPost(
+      makeCtx(
+        req("https://vade.club/api/report", {
+          method: "POST",
+          token: envClosed.AGENT_TOKEN,
+          body: { id: "pc05", state: "free" },
+        }),
+        envClosed
+      )
+    );
+    assert.equal(resOffAgent.status, 401, `Expected 401 on /api/report for AGENT_TOKEN with LEGACY_TOKENS=${String(val)}`);
 
-  const statusOffAgent = await statusFn.onRequestGet(
-    makeCtx(req("https://vade.club/api/status", { token: envLegacyOff.AGENT_TOKEN }), envLegacyOff)
-  );
-  assert.equal(statusOffAgent.status, 401);
+    const resOffVade = await reportFn.onRequestPost(
+      makeCtx(
+        req("https://vade.club/api/report", {
+          method: "POST",
+          token: envClosed.VADE_TOKEN,
+          body: { id: "pc05", state: "free" },
+        }),
+        envClosed
+      )
+    );
+    assert.equal(resOffVade.status, 401, `Expected 401 on /api/report for VADE_TOKEN with LEGACY_TOKENS=${String(val)}`);
+
+    const statusOffAgent = await statusFn.onRequestGet(
+      makeCtx(req("https://vade.club/api/status", { token: envClosed.AGENT_TOKEN }), envClosed)
+    );
+    assert.equal(statusOffAgent.status, 401, `Expected 401 on /api/status for AGENT_TOKEN with LEGACY_TOKENS=${String(val)}`);
+  }
 });
 
 test("DELETE /api/report is admin-only and rejects AGENT_TOKEN and per-PC tokens", async () => {
@@ -806,4 +814,36 @@ test("API-02: tv-config rejects Unicode whitespace obfuscated javascript: scheme
     )
   );
   assert.equal(res.status, 400);
+});
+
+test("wrangler.toml defines [vars] LEGACY_TOKENS as string without secrets or long hex tokens", () => {
+  const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const rawToml = readFileSync(resolve(rootDir, "wrangler.toml"), "utf8");
+  const codeLines = rawToml
+    .split(/\r?\n/)
+    .map((line) => line.replace(/#.*$/, "").trim())
+    .filter(Boolean);
+
+  assert.ok(codeLines.includes('name = "vade-cyber-club"'));
+  assert.ok(codeLines.includes('pages_build_output_dir = "vade"'));
+  assert.ok(codeLines.includes('compatibility_date = "2026-09-01"'));
+  assert.ok(codeLines.includes("[[d1_databases]]"));
+  assert.ok(codeLines.includes('database_id = "b0d312fe-8b9b-4e8f-a97f-c8a2fe2875d2"'));
+
+  const varsIdx = codeLines.indexOf("[vars]");
+  const d1Idx = codeLines.indexOf("[[d1_databases]]");
+  assert.ok(varsIdx > d1Idx, "[vars] має бути окремою секцією після [[d1_databases]]");
+
+  const varsSection = codeLines.slice(varsIdx + 1).join("\n");
+  assert.match(varsSection, /^LEGACY_TOKENS\s*=\s*"(?:true|false)"$/m);
+  assert.doesNotMatch(varsSection, /^LEGACY_TOKENS\s*=\s*(?:true|false)\s*$/m);
+
+  for (const line of codeLines) {
+    assert.doesNotMatch(
+      line,
+      /^(?:AGENT_TOKEN|VADE_TOKEN|AGENT_MASTER|ADMIN_TOKEN|BOOKING_ADMIN_TOKEN|TURNSTILE_SECRET(?:_KEY)?)\s*=/i,
+      `wrangler.toml не повинен містити секретний ключ: ${line}`
+    );
+    assert.doesNotMatch(line, /\b[0-9a-fA-F]{32,}\b/, `wrangler.toml не повинен містити hex-рядок, схожий на токен: ${line}`);
+  }
 });

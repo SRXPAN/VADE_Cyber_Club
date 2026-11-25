@@ -117,7 +117,7 @@ async function matchesAnySecret(token, candidates) {
 }
 
 function legacyTokensEnabled(env) {
-  return env?.LEGACY_TOKENS !== "false";
+  return env?.LEGACY_TOKENS === "true";
 }
 
 function rateLimitFailure(retryAfter) {
@@ -145,7 +145,7 @@ export function failAuth(request, status = 401, code = "unauthorized", error = "
 
 // Перевірка токена ПК для POST /api/report:
 // 1) per-PC HMAC токен через AGENT_MASTER;
-// 2) якщо не підійшов або AGENT_MASTER не задано — legacy fallback (AGENT_TOKEN / VADE_TOKEN), поки LEGACY_TOKENS !== "false".
+// 2) якщо не підійшов або AGENT_MASTER не задано — legacy fallback (AGENT_TOKEN / VADE_TOKEN), лише коли LEGACY_TOKENS === "true".
 export async function verifyPcAuth(request, env, pcId) {
   const rl = checkAuthRateLimit(request);
   if (!rl.ok) return rl;
@@ -190,7 +190,7 @@ export async function verifyAdminAuth(request, env) {
 }
 
 // Опційне розкриття seen/detail у GET /api/status:
-// приймає ADMIN_TOKEN, VADE_TOKEN, а при LEGACY_TOKENS !== "false" також AGENT_TOKEN.
+// приймає ADMIN_TOKEN, VADE_TOKEN, а коли LEGACY_TOKENS === "true" також AGENT_TOKEN.
 export async function verifyStatusDetailAuth(request, env) {
   const rl = checkAuthRateLimit(request);
   if (!rl.ok) return rl;

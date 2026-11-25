@@ -16,3 +16,11 @@ compatibility_date = "2026-09-01"
 binding = "DB"
 database_name = "vade-pcs"
 database_id = "b0d312fe-8b9b-4e8f-a97f-c8a2fe2875d2"
+
+# Перехідний режим сумісності зі старим спільним токеном (лише рядкове значення "true" або "false").
+# Коли всі ПК клубу переведено на per-PC HMAC-токени, змініть на "false" через PR (деплой автоматичний),
+# і лише після цього видаліть старий секрет AGENT_TOKEN з панелі Cloudflare.
+# УВАГА: у wrangler.toml НЕ МОЖНА зберігати секрети (AGENT_MASTER, ADMIN_TOKEN, VADE_TOKEN, AGENT_TOKEN тощо) —
+# секрети задаються лише через панель Cloudflare або `npx wrangler pages secret put`.
+[vars]
+LEGACY_TOKENS = "true"

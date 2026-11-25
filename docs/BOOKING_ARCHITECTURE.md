@@ -7,7 +7,7 @@
 ## 1. Принципи Zero-Trust
 
 1. **Клієнт — недовірене джерело.** Будь-які ціни (`price`, `totalPricePln`), статуси, часові мітки або ролі, що надходять із браузера чи зовнішніх форм, ігноруються. Вартість розраховується виключно на сервері за таблицею тарифів у `functions/_lib/booking.js`.
-2. **Feature-прапор за замовчуванням вимкнений.** `POST /api/book` перевіряє `env.BOOKING_ENABLED === "true"`. До офіційного запуску ендпоінт повертає `503 Service Unavailable` (`booking_disabled`) без доступу до БД.
+2. **Feature-прапор за замовчуванням вимкнений.** `POST /api/book` перевіряє `env.BOOKING_ENABLED === "true"`. До офіційного запуску ендпоінт повертає `503 Service Unavailable` (`booking_disabled`) без доступу до БД. Несекретні прапорці на кшталт `BOOKING_ENABLED` і `LEGACY_TOKENS` задаються через секцію `[vars]` у `wrangler.toml` через PR (з автоматичним деплоєм Pages), тоді як секрети зберігаються виключно в Cloudflare Secrets.
 3. **Fail-Closed перевірка ботів.** Коли `BOOKING_ENABLED === "true"`, запит без валідного токена Cloudflare Turnstile або за відсутності `TURNSTILE_SECRET_KEY` у середовищі відхиляється (`400`/`403`).
 4. **Атомарний захист від подвійного бронювання.** Перетин інтервалів `[start_ts, end_ts)` перевіряється безпосередньо всередині атомарного SQLite-запиту запису у D1 (`INSERT ... SELECT ... WHERE NOT EXISTS (...)`), що усуває TOCTOU race condition.
 5. **Ізоляція адмін-контуру.** Ендпоінт `/api/admin/bookings` (`GET`, `DELETE`) приймає виключно адміністративні токени (`ADMIN_TOKEN`, `VADE_TOKEN` або виділений `BOOKING_ADMIN_TOKEN`), порівнювані у constant-time (`SHA-256` + `timingSafeEqual`), та обмежується rate-limit'ом. `AGENT_TOKEN` і per-PC HMAC токени відхиляються (`403` / `401`).

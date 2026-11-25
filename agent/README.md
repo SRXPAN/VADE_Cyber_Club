@@ -48,14 +48,14 @@ Senet не дає API, тому стан кожного ПК визначає м
 -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 40 | ForEach-Object { [char]$_ })
 ```
 
-У проєкті є `wrangler.toml`, а він для Cloudflare Pages — головний: прив'язки, додані в панелі, ігноруються. Тому база підключається через файл.
+У проєкті є `wrangler.toml`, а він для Cloudflare Pages — головний: прив'язки й несекретні змінні (`[vars]`), додані в панелі, ігноруються або конфліктують із `wrangler.toml`. Тому база D1 та перехідний прапорець `LEGACY_TOKENS` підключаються через `wrangler.toml`, а всі токени-секрети задаються через Cloudflare Secrets.
 
-1. Cloudflare → **Storage & Databases → D1 SQL Database → Create** → назва `vade-pcs` → скопіюйте **Database ID**.
-2. У `wrangler.toml` розкоментуйте блок `[[d1_databases]]` (приберіть `# `) і вставте ID замість `ВСТАВТЕ_СЮДИ_ID`.
-3. Проєкт Pages → Settings → **Variables and Secrets** → Add → тип **Secret**, ім'я `AGENT_TOKEN`, значення — ваш секрет (Production).
-4. Commit і push у GitHub — Cloudflare сам зробить новий деплой.
+1. Cloudflare → **Storage & Databases → D1 SQL Database → Create** → назва `vade-pcs` → скопіюйте **Database ID** (у проєкті вже прописано у `wrangler.toml`).
+2. Проєкт Pages → Settings → **Variables and Secrets** → Add → тип **Secret** (або `npx wrangler pages secret put`): задайте окремі секрети `AGENT_MASTER`, `ADMIN_TOKEN` і `VADE_TOKEN` (секрети НЕ можна записувати у `wrangler.toml`).
+3. Перехідний прапорець `LEGACY_TOKENS = "true"` уже заданий у `wrangler.toml` (`[vars]`). Щоб вимкнути прийом старого `AGENT_TOKEN` після оновлення всіх ПК: змініть `LEGACY_TOKENS = "true"` на `"false"` у `wrangler.toml` через PR на GitHub (деплой відбудеться автоматично), після чого видаліть секрет `AGENT_TOKEN` із Cloudflare.
+4. Commit / merge PR у GitHub — Cloudflare сам зробить новий деплой.
 
-Або з комп'ютера: `npx wrangler d1 create vade-pcs`, вставити ID у `wrangler.toml`, `npx wrangler pages secret put AGENT_TOKEN`, `npx wrangler pages deploy`.
+Або з комп'ютера: `npx wrangler d1 create vade-pcs`, вставити ID у `wrangler.toml`, `npx wrangler pages secret put AGENT_MASTER` (та `ADMIN_TOKEN`, `VADE_TOKEN`), `npx wrangler pages deploy`.
 Таблиця в базі створюється сама.
 
 **Перевірка:** відкрийте `https://vade-cyberclub.pages.dev/api/status` — має бути `{"updated":…,"total":0,"pcs":[]}`.

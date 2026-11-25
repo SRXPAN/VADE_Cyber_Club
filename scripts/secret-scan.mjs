@@ -126,6 +126,39 @@ function scanText(text, sourceLabel, skipFilesRegex = null) {
   return findings;
 }
 
+function scanWranglerToml(text, sourceLabel) {
+  const findings = [];
+  const forbiddenKeysRe = /^\s*(?:AGENT_TOKEN|VADE_TOKEN|AGENT_MASTER|ADMIN_TOKEN|BOOKING_ADMIN_TOKEN|TURNSTILE_SECRET(?:_KEY)?)\s*=/i;
+  const longHexRe = /\b[0-9a-fA-F]{32,}\b/g;
+  const lines = text.split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+    const withoutComment = raw.replace(/#.*$/, "");
+    if (!withoutComment.trim()) continue;
+
+    if (forbiddenKeysRe.test(withoutComment)) {
+      findings.push({
+        pattern: "Secret Key Defined In wrangler.toml",
+        source: `${sourceLabel}:${i + 1}`,
+        snippet: withoutComment.trim().split("=")[0].trim(),
+      });
+    }
+
+    // Не-UUID довгі hex-рядки (>= 32 символи підряд) у wrangler.toml заборонені
+    longHexRe.lastIndex = 0;
+    let m;
+    while ((m = longHexRe.exec(withoutComment)) !== null) {
+      findings.push({
+        pattern: "Token-Like Long Hex In wrangler.toml",
+        source: `${sourceLabel}:${i + 1}`,
+        snippet: redact(m[0]),
+      });
+    }
+  }
+  return findings;
+}
+
 function main() {
   const findings = [];
 
@@ -142,6 +175,9 @@ function main() {
     if (!existsSync(full)) continue;
     const content = readFileSync(full, "utf8");
     findings.push(...scanText(content, rel));
+    if (rel === "wrangler.toml") {
+      findings.push(...scanWranglerToml(content, rel));
+    }
   }
 
   // 2. Сканування повної історії git
