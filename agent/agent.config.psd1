@@ -24,7 +24,9 @@
 
     # ------------------------------ Сайт -------------------------------
     SiteUrl = 'https://vade-cyberclub.pages.dev'
-    # Той самий секрет, що AGENT_TOKEN у Cloudflare. Однаковий для всіх ПК.
+    # Шлях до зашифрованого токена (DPAPI LocalMachine). Створюється через install.ps1 або rotate-token.ps1.
+    TokenDpapiPath = 'secrets\agent-token.dpapi'
+    # Тимчасове legacy-поле лише для авто-міграції: реальний секрет зберігається у DPAPI (secrets\agent-token.dpapi).
     Token   = 'CHANGE_ME'
     # Як часто ПК каже сайту «я живий». Зміна стану відправляється одразу.
     HeartbeatSeconds = 60
@@ -88,12 +90,15 @@
     DeepCleanHour          = 4
 
     Steam = @{
-        Path          = 'C:\Program Files (x86)\Steam'
-        SteamCmdDir   = 'C:\steamcmd'
-        User          = 'vadekrarow'   # клубний акаунт для SteamCMD. Пароль тут не зберігається.
-        Apps          = 'auto'         # 'auto' — усі встановлені ігри, або '730 570 578080'
-        Validate      = $false         # $true — перевіряти файли (повільно)
-        CleanUserdata = $false         # $true — стирати локальні налаштування ігор гравців (userdata)
+        Path              = 'C:\Program Files (x86)\Steam'
+        SteamCmdDir       = 'C:\steamcmd'
+        User              = 'vadekrarow'   # клубний акаунт для SteamCMD. Пароль тут не зберігається.
+        Apps              = 'auto'         # 'auto' — усі встановлені ігри, або '730 570 578080'
+        Validate          = $false         # $true — перевіряти файли (повільно)
+        CleanUserdata     = $false         # $true — стирати локальні налаштування ігор гравців (userdata)
+        # Очікувані SHA-256 хеші для SteamCMD (якщо порожні — перевіряється підпис Valve Corp., а фактичний хеш логується)
+        SteamCmdZipSha256 = ''
+        SteamCmdExeSha256 = ''
     }
 
     # -------------------------------- Лаунчери --------------------------------

@@ -47,10 +47,119 @@ foreach ($d in @($StateDir, $LogDir)) { if (-not (Test-Path -LiteralPath $d)) { 
 
 $script:LogName = 'agent'
 $script:Cfg = $null
+$script:CachedToken = ''
+$script:CachedTokenPath = ''
+$script:CachedTokenStamp = [datetime]::MinValue
 
 # =====================================================================
-#   Загальне: журнал, налаштування, шляхи
+#   Безпека шляхів, DPAPI і загальне: журнал, налаштування
 # =====================================================================
+
+function Test-SafeNoReparsePoint([string]$Path) {
+    # Перевіряє сам об'єкт і всі батьківські директорії до кореня диска на наявність NTFS junction / symlink (ReparsePoint).
+    if (-not $Path) { return $false }
+    try {
+        $cur = [System.IO.Path]::GetFullPath($Path)
+    } catch {
+        return $false
+    }
+    if ($cur.Length -gt 3) { $cur = $cur.TrimEnd('\') }
+    while ($cur) {
+        if (Test-Path -LiteralPath $cur) {
+            try {
+                $attrs = [System.IO.File]::GetAttributes($cur)
+                if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+                    return $false
+                }
+            } catch {
+                return $false
+            }
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($cur)
+        if (-not $parent -or $parent -eq $cur) { break }
+        $cur = $parent
+    }
+    return $true
+}
+
+function Clear-ControlChars([string]$Value, [int]$MaxLen = 128) {
+    if ($null -eq $Value) { return '' }
+    $clean = ([string]$Value -replace '[\x00-\x1F\x7F]', ' ').Trim()
+    if ($clean.Length -gt $MaxLen) { $clean = $clean.Substring(0, $MaxLen) }
+    return $clean
+}
+
+function Resolve-AgentPath([string]$Path) {
+    if (-not $Path) { return '' }
+    if ([System.IO.Path]::IsPathRooted($Path)) { return $Path }
+    return (Join-Path $Root $Path)
+}
+
+function Lock-SecretFolder([string]$Dir) {
+    if (-not $Dir) { return }
+    if (-not (Test-SafeNoReparsePoint $Dir)) { throw "Виявлено небезпечний ReparsePoint на шляху секретів: $Dir" }
+    if (-not (Test-Path -LiteralPath $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
+    if (-not (Test-SafeNoReparsePoint $Dir)) { throw "Виявлено небезпечний ReparsePoint у папці секретів: $Dir" }
+    & icacls.exe "$Dir" /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C /Q 2>&1 | Out-Null
+    & icacls.exe "$Dir" /remove '*S-1-5-32-545' /T /C /Q 2>&1 | Out-Null
+}
+
+function Protect-AgentToken([string]$PlainToken, [string]$DpapiPath) {
+    Add-Type -AssemblyName System.Security
+    $dir = Split-Path -Path $DpapiPath -Parent
+    Lock-SecretFolder $dir
+    if (-not (Test-SafeNoReparsePoint $DpapiPath)) { throw "Виявлено небезпечний ReparsePoint: $DpapiPath" }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($PlainToken)
+    try {
+        $protected = [System.Security.Cryptography.ProtectedData]::Protect(
+            $bytes,
+            $null,
+            [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+        )
+        [System.IO.File]::WriteAllBytes($DpapiPath, $protected)
+    } finally {
+        [Array]::Clear($bytes, 0, $bytes.Length)
+    }
+}
+
+function Get-AgentToken {
+    $rel = [string](Get-Cfg 'TokenDpapiPath' 'secrets\agent-token.dpapi')
+    if (-not $rel) { $rel = 'secrets\agent-token.dpapi' }
+    $dpapiPath = Resolve-AgentPath $rel
+    if ($dpapiPath -and (Test-Path -LiteralPath $dpapiPath)) {
+        if (-not (Test-SafeNoReparsePoint $dpapiPath)) {
+            Write-Log "Відхилено DPAPI-файл через ReparsePoint: $dpapiPath" 'ERROR'
+            return ''
+        }
+        try {
+            $stamp = (Get-Item -LiteralPath $dpapiPath -ErrorAction Stop).LastWriteTimeUtc
+            if ($script:CachedToken -and $script:CachedTokenPath -eq $dpapiPath -and $script:CachedTokenStamp -eq $stamp) {
+                return $script:CachedToken
+            }
+            Add-Type -AssemblyName System.Security
+            $protected = [System.IO.File]::ReadAllBytes($dpapiPath)
+            $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+                $protected,
+                $null,
+                [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+            )
+            try {
+                $tok = [System.Text.Encoding]::UTF8.GetString($bytes).Trim()
+            } finally {
+                [Array]::Clear($bytes, 0, $bytes.Length)
+            }
+            $script:CachedToken = $tok
+            $script:CachedTokenPath = $dpapiPath
+            $script:CachedTokenStamp = $stamp
+            return $tok
+        } catch {
+            Write-Log "Не вдалося розшифрувати токен DPAPI ($dpapiPath): $_" 'WARN'
+        }
+    }
+    $legacy = [string](Get-Cfg 'Token' '')
+    if ($legacy -and $legacy -ne 'CHANGE_ME') { return $legacy }
+    return ''
+}
 
 function Write-Log([string]$Message, [string]$Level = 'INFO') {
     $file = Join-Path $LogDir ($script:LogName + '.log')
@@ -72,11 +181,40 @@ function Get-Cfg([string]$Name, $Default = $null) {
 function Import-AgentConfig {
     if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Немає файлу налаштувань: $ConfigPath" }
     $cfg = Import-PowerShellDataFile -LiteralPath $ConfigPath
+    $script:Cfg = $cfg
+
+    # Авто-міграція legacy-поля Token у DPAPI LocalMachine та очищення відкритого секрету з конфігу
+    $legacyToken = if ($cfg.ContainsKey('Token') -and $cfg.Token) { ([string]$cfg.Token).Trim() } else { '' }
+    if ($legacyToken -and $legacyToken -ne 'CHANGE_ME') {
+        Write-Log "УВАГА: у $ConfigPath знайдено відкритий Token — виконую авто-міграцію у DPAPI LocalMachine" 'WARN'
+        $dpapiRel = if ($cfg.ContainsKey('TokenDpapiPath') -and $cfg.TokenDpapiPath) { [string]$cfg.TokenDpapiPath } else { 'secrets\agent-token.dpapi' }
+        $dpapiPath = Resolve-AgentPath $dpapiRel
+        try {
+            Protect-AgentToken $legacyToken $dpapiPath
+            $script:CachedToken = $legacyToken
+            $script:CachedTokenPath = $dpapiPath
+            $script:CachedTokenStamp = (Get-Item -LiteralPath $dpapiPath -ErrorAction Stop).LastWriteTimeUtc
+            try {
+                $rawCfg = [System.IO.File]::ReadAllText($ConfigPath, [System.Text.Encoding]::UTF8)
+                $updatedCfg = [regex]::Replace($rawCfg, "(?m)^(\s*Token\s*=\s*)(?:'[^']*'|`"[^`"]*`")", '${1}''CHANGE_ME''')
+                if ($updatedCfg -ne $rawCfg) {
+                    [System.IO.File]::WriteAllText($ConfigPath, $updatedCfg, (New-Object System.Text.UTF8Encoding($false)))
+                    $cfg.Token = 'CHANGE_ME'
+                    Write-Log "Відкритий Token автоматично перенесено у $dpapiPath та очищено в $ConfigPath"
+                }
+            } catch {
+                Write-Log "Не вдалося очистити Token у $ConfigPath (перевірте права запису): $_" 'WARN'
+            }
+        } catch {
+            Write-Log "Не вдалося виконати авто-міграцію Token у DPAPI ($dpapiPath): $_" 'WARN'
+        }
+    }
+
     # Ознаки Senet з learn.bat — якщо в налаштуваннях їх не заповнено руками
     $learned = Join-Path $StateDir 'senet-learned.psd1'
     $senet = if ($cfg.ContainsKey('Senet') -and $cfg.Senet) { $cfg.Senet } else { @{} }
     $manual = @('BusyProcesses', 'FreeProcesses', 'BusyWindows', 'FreeWindows') | Where-Object { @($senet[$_]).Where({ $_ }).Count -gt 0 }
-    if (-not $manual -and (Test-Path -LiteralPath $learned)) {
+    if (-not $manual -and (Test-Path -LiteralPath $learned) -and (Test-SafeNoReparsePoint $learned)) {
         try { $senet = Import-PowerShellDataFile -LiteralPath $learned } catch { Write-Log "Не вдалося прочитати $learned : $_" 'WARN' }
     }
     $cfg.Senet = $senet
@@ -175,7 +313,7 @@ function Write-StateFile([string]$Name, [string]$Value) {
 
 function Send-Report([string]$State, [string]$Detail) {
     $url = ([string](Get-Cfg 'SiteUrl' '')).TrimEnd('/')
-    $token = [string](Get-Cfg 'Token' '')
+    $token = Get-AgentToken
     if (-not $url -or -not $token -or $token -eq 'CHANGE_ME') { return $false }
     $body = @{
         id     = Get-PcId
@@ -264,13 +402,84 @@ function Find-GameProcess($Procs) {
 # Дані помічника з сесії користувача (час без вводу, вікна). Порожньо, якщо помічник не працює.
 function Get-ProbeInfo {
     if (-not (Test-Path -LiteralPath $ProbeDir)) { return $null }
+    if (-not (Test-SafeNoReparsePoint $ProbeDir)) {
+        Write-Log "Відхилено читання probe через ReparsePoint: $ProbeDir" 'WARN'
+        return $null
+    }
     $best = $null
-    foreach ($f in Get-ChildItem -LiteralPath $ProbeDir -Filter 'probe-*.json' -ErrorAction SilentlyContinue) {
-        try { $j = Get-Content -LiteralPath $f.FullName -Raw -ErrorAction Stop | ConvertFrom-Json } catch { continue }
-        if (-not $best -or $j.time -gt $best.time) { $best = $j }
+    foreach ($f in Get-ChildItem -LiteralPath $ProbeDir -Filter 'probe-*.json' -File -ErrorAction SilentlyContinue) {
+        if ($f.Name -notmatch '^probe-[A-Za-z0-9_-]{1,32}\.json$') { continue }
+        if (-not (Test-SafeNoReparsePoint $f.FullName)) {
+            Write-Log "Пропущено probe-файл із ReparsePoint: $($f.FullName)" 'WARN'
+            continue
+        }
+        if ($f.Length -le 0 -or $f.Length -gt 4096) {
+            Write-Log "Пропущено probe-файл некоректного розміру ($($f.Length) байт): $($f.Name)" 'WARN'
+            continue
+        }
+        try {
+            $raw = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+            if ([System.Text.Encoding]::UTF8.GetByteCount($raw) -gt 4096) { continue }
+            $j = $raw | ConvertFrom-Json -ErrorAction Stop
+        } catch { continue }
+        if (-not $j -or ($j -is [System.Array])) { continue }
+
+        # Сувора валідація полів probe-*.json
+        $pcVal = ''
+        if ($null -ne $j.PSObject.Properties['pc'] -and $null -ne $j.pc -and [string]$j.pc -ne '') {
+            $pcVal = [string]$j.pc
+            if ($pcVal -notmatch '^[A-Za-z0-9_-]{1,32}$') {
+                Write-Log "Пропущено probe з невалідним pc: $($f.Name)" 'WARN'
+                continue
+            }
+        }
+        $tsRaw = if ($null -ne $j.PSObject.Properties['ts'] -and $null -ne $j.ts) { $j.ts } else { $j.time }
+        $tsVal = [int64]0
+        if ($null -eq $tsRaw -or -not [int64]::TryParse([string]$tsRaw, [ref]$tsVal) -or $tsVal -le 0) { continue }
+
+        $typeVal = Clear-ControlChars ([string]$j.type) 32
+        $userVal = Clear-ControlChars ([string]$j.user) 128
+        $sessVal = Clear-ControlChars ([string]$j.session) 32
+        $idleVal = 0
+        if ($null -ne $j.idleSec) {
+            [void][int]::TryParse([string]$j.idleSec, [ref]$idleVal)
+            if ($idleVal -lt 0) { $idleVal = 0 }
+        }
+        $lockedVal = [bool]$j.locked
+
+        $fgProc = ''
+        $fgTitle = ''
+        if ($j.fg) {
+            $fgProc = Clear-ControlChars ([string]$j.fg.proc) 64
+            $fgTitle = Clear-ControlChars ([string]$j.fg.title) 160
+        }
+        $safeWindows = @()
+        if ($j.windows) {
+            foreach ($w in @($j.windows | Select-Object -First 60)) {
+                if (-not $w) { continue }
+                $safeWindows += [pscustomobject]@{
+                    proc  = Clear-ControlChars ([string]$w.proc) 64
+                    title = Clear-ControlChars ([string]$w.title) 160
+                }
+            }
+        }
+
+        $norm = [pscustomobject]@{
+            pc      = $pcVal
+            ts      = $tsVal
+            time    = $tsVal
+            type    = $typeVal
+            session = $sessVal
+            user    = $userVal
+            idleSec = $idleVal
+            locked  = $lockedVal
+            fg      = [pscustomobject]@{ proc = $fgProc; title = $fgTitle }
+            windows = $safeWindows
+        }
+        if (-not $best -or $norm.ts -gt $best.ts) { $best = $norm }
     }
     if (-not $best) { return $null }
-    $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$best.time
+    $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$best.ts
     if ($age -gt 20) { return $null }
     return $best
 }
@@ -488,24 +697,63 @@ function Clear-LauncherLogin($L) {
 
 function Get-EnabledLaunchers { @(Get-Cfg 'Launchers' @()) | Where-Object { $_ -and $_.Enabled } }
 
+function Remove-TreeSafe([string]$Path, [switch]$KeepRoot) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
+    if (-not (Test-SafeNoReparsePoint $Path)) {
+        Write-Log "Пропущено видалення через ReparsePoint: $Path" 'WARN'
+        return
+    }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if (-not $item.PSIsContainer) {
+        Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue
+        return
+    }
+    foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue) {
+        if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Write-Log "Пропущено ReparsePoint/junction під час очищення: $($child.FullName)" 'WARN'
+            continue
+        }
+        if ($child.PSIsContainer) {
+            Remove-TreeSafe $child.FullName
+        } else {
+            if (Test-SafeNoReparsePoint $child.FullName) {
+                Remove-Item -LiteralPath $child.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if (-not $KeepRoot -and (Test-SafeNoReparsePoint $item.FullName)) {
+        Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Clear-Temp {
     foreach ($prof in Get-UserProfiles) {
         $t = Join-Path $prof.Path 'AppData\Local\Temp'
-        if (Test-Path -LiteralPath $t) { Get-ChildItem -LiteralPath $t -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
+        if ((Test-Path -LiteralPath $t) -and (Test-SafeNoReparsePoint $t)) {
+            Remove-TreeSafe $t -KeepRoot
+        }
     }
     $sys = Join-Path $env:SystemRoot 'Temp'
-    Get-ChildItem -LiteralPath $sys -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $sys) -and (Test-SafeNoReparsePoint $sys)) {
+        Remove-TreeSafe $sys -KeepRoot
+    }
 }
 
 # Глибоке чищення кешу Steam — як крок [4/5] у club_night.bat. Раз на добу.
 function Clear-SteamCache {
     $steam = Get-SteamPath
+    if (-not (Test-SafeNoReparsePoint $steam)) {
+        Write-Log "Пропущено очищення кешу Steam через ReparsePoint: $steam" 'WARN'
+        return
+    }
     foreach ($f in @('htmlcache', 'appcache', 'logs', 'dumps', 'depotcache')) {
         $p = Join-Path $steam $f
-        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
+        if ((Test-Path -LiteralPath $p) -and (Test-SafeNoReparsePoint $p)) { Remove-TreeSafe $p }
     }
     $s = Get-Cfg 'Steam' @{}
-    if ($s.CleanUserdata -and (Test-Path -LiteralPath "$steam\userdata")) { Remove-Item -LiteralPath "$steam\userdata" -Recurse -Force -ErrorAction SilentlyContinue }
+    $ud = "$steam\userdata"
+    if ($s.CleanUserdata -and (Test-Path -LiteralPath $ud) -and (Test-SafeNoReparsePoint $ud)) { Remove-TreeSafe $ud }
 }
 
 function Invoke-LogoutCleanup([string]$Reason, [switch]$DeepClean) {
@@ -538,19 +786,77 @@ function Invoke-LogoutCleanup([string]$Reason, [switch]$DeepClean) {
 
 function Set-Progress([string]$Text) { Write-StateFile 'update-progress.txt' $Text; Write-Log $Text }
 
+function Get-SteamCmdHashConfig([string]$Key) {
+    $s = Get-Cfg 'Steam' @{}
+    if ($s -and $s.ContainsKey($Key) -and $s[$Key]) { return ([string]$s[$Key]).Trim().ToLowerInvariant() }
+    $top = [string](Get-Cfg $Key '')
+    return $top.Trim().ToLowerInvariant()
+}
+
+function Test-SteamCmdBinary([string]$ExePath, [string]$ExpectedExeSha256) {
+    if (-not (Test-Path -LiteralPath $ExePath)) { return $false }
+    if (-not (Test-SafeNoReparsePoint $ExePath)) {
+        Write-Log "Виявлено небезпечний ReparsePoint для SteamCMD: $ExePath" 'ERROR'
+        throw "Небезпечний шлях SteamCMD (ReparsePoint): $ExePath"
+    }
+    $sig = Get-AuthenticodeSignature -LiteralPath $ExePath
+    $subj = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }
+    if ($sig.Status -ne 'Valid' -or $subj -notlike '*Valve Corp*') {
+        Remove-Item -LiteralPath $ExePath -Force -ErrorAction SilentlyContinue
+        Write-Log "Відхилено steamcmd.exe: невалідний цифровий підпис (Status=$($sig.Status), Subject=$subj)" 'ERROR'
+        throw "Перевірка підпису SteamCMD провалилась (Status=$($sig.Status), Subject=$subj)"
+    }
+    $actualHash = (Get-FileHash -LiteralPath $ExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ExpectedExeSha256) {
+        if ($actualHash -ne $ExpectedExeSha256) {
+            Remove-Item -LiteralPath $ExePath -Force -ErrorAction SilentlyContinue
+            Write-Log "SHA-256 steamcmd.exe не збігається: очікувано $ExpectedExeSha256, фактично $actualHash" 'ERROR'
+            throw "Невідповідність SHA-256 для steamcmd.exe"
+        }
+    } else {
+        Write-Log "SteamCMD exe SHA-256 (аудит): $actualHash"
+    }
+    return $true
+}
+
 function Get-SteamCmd {
     $dir = [string]((Get-Cfg 'Steam' @{}).SteamCmdDir)
     if (-not $dir) { $dir = 'C:\steamcmd' }
+    if (-not (Test-SafeNoReparsePoint $dir)) {
+        Write-Log "Виявлено небезпечний ReparsePoint у папці SteamCMD: $dir" 'ERROR'
+        return $null
+    }
     $exe = Join-Path $dir 'steamcmd.exe'
-    if (Test-Path -LiteralPath $exe) { return $exe }
+    $expectedZipSha = Get-SteamCmdHashConfig 'SteamCmdZipSha256'
+    $expectedExeSha = Get-SteamCmdHashConfig 'SteamCmdExeSha256'
+    if (Test-Path -LiteralPath $exe) {
+        if (Test-SteamCmdBinary $exe $expectedExeSha) { return $exe }
+        return $null
+    }
+    $zip = Join-Path $dir 'steamcmd.zip'
     try {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
-        $zip = Join-Path $dir 'steamcmd.zip'
-        Invoke-WebRequest 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip' -OutFile $zip -UseBasicParsing -TimeoutSec 120
+        if (-not (Test-SafeNoReparsePoint $zip)) { throw "Небезпечний шлях steamcmd.zip (ReparsePoint)" }
+        # Завантажувати ТІЛЬКИ по HTTPS з офіційного CDN Valve
+        $steamCmdUrl = 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip'
+        Invoke-WebRequest $steamCmdUrl -OutFile $zip -UseBasicParsing -TimeoutSec 120
+        $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($expectedZipSha) {
+            if ($zipHash -ne $expectedZipSha) {
+                Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+                throw "Невідповідність SHA-256 для steamcmd.zip (очікувано $expectedZipSha, фактично $zipHash)"
+            }
+        } else {
+            Write-Log "SteamCMD zip SHA-256 (аудит): $zipHash"
+        }
         Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
         Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
-    } catch { Write-Log "Не вдалося завантажити SteamCMD: $_" 'ERROR' }
-    if (Test-Path -LiteralPath $exe) { return $exe }
+    } catch {
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        Write-Log "Не вдалося завантажити або перевірити SteamCMD: $_" 'ERROR'
+        throw
+    }
+    if ((Test-Path -LiteralPath $exe) -and (Test-SteamCmdBinary $exe $expectedExeSha)) { return $exe }
     return $null
 }
 
@@ -615,20 +921,32 @@ function Update-SteamGames {
 function Update-ViaWarmup($L) {
     $snap = Join-Path $ClubDir $L.Name
     if (-not (Test-Path -LiteralPath $snap)) { return "$($L.Name): клубний вхід не збережено (save-club-login.bat $($L.Name))" }
+    if (-not (Test-SafeNoReparsePoint $snap)) { return "$($L.Name): виявлено ReparsePoint у club-logins" }
     $exe = @(Expand-AgentPath ([string]$L.Exe))[0]
     if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return "$($L.Name): не встановлено" }
+    if (-not (Test-SafeNoReparsePoint $exe)) { return "$($L.Name): виявлено ReparsePoint на шляху лаунчера" }
     $prof = Get-ConsoleUserProfile
     if (-not $prof) { return "$($L.Name): ніхто не увійшов у Windows — пропущено" }
+    if (-not (Test-SafeNoReparsePoint $prof.Path)) { return "$($L.Name): виявлено ReparsePoint у профілі користувача" }
 
     Write-StateFile 'warmup-active.txt' $L.Name
     try {
         [void](Stop-ByName $L.Processes); Start-Sleep -Seconds 2
         # Відновлюємо файли входу в профіль поточного користувача
         Get-ChildItem -LiteralPath $snap -Recurse -File | ForEach-Object {
+            if (-not (Test-SafeNoReparsePoint $_.FullName)) {
+                Write-Log "Пропущено файл входу з ReparsePoint: $($_.FullName)" 'WARN'
+                return
+            }
             $rel = $_.FullName.Substring($snap.Length).TrimStart('\')
             $target = if ($rel -like 'USER\*') { Join-Path $prof.Path $rel.Substring(5) } else { $null }
             if ($target) {
-                New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force | Out-Null
+                $targetParent = Split-Path $target -Parent
+                if (-not (Test-SafeNoReparsePoint $targetParent) -or -not (Test-SafeNoReparsePoint $target)) {
+                    Write-Log "Пропущено копіювання через ReparsePoint у цільовому шляху: $target" 'WARN'
+                    return
+                }
+                New-Item -ItemType Directory -Path $targetParent -Force | Out-Null
                 Copy-Item -LiteralPath $_.FullName -Destination $target -Force
             }
         }
@@ -684,7 +1002,7 @@ function Start-UpdateRun {
     } catch {
         Write-Log "Завдання \VADE\Update не знайдено ($_), запускаю від SYSTEM" 'WARN'
         Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden `
-            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Update', '-ConfigPath', "`"$ConfigPath`"") | Out-Null
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', "`"$PSCommandPath`"", '-Update', '-ConfigPath', "`"$ConfigPath`"") | Out-Null
         return $true
     }
 }
@@ -748,7 +1066,8 @@ function Invoke-Service {
     $script:LogName = 'agent'
     [void](Import-AgentConfig)
     Write-Log "===== VADE Agent запущено: $(Get-PcId) / $(Get-PcName) / $(Get-PcZone) ====="
-    if ((Get-Cfg 'Token' '') -eq 'CHANGE_ME') { Write-Log 'Token = CHANGE_ME — звіти на сайт не відправляються' 'WARN' }
+    $tok = Get-AgentToken
+    if (-not $tok -or $tok -eq 'CHANGE_ME') { Write-Log 'Токен агента не налаштовано (DPAPI відсутній або Token = CHANGE_ME) — звіти на сайт не відправляються' 'WARN' }
     [void](Remove-SteamCmdLink)   # якщо ПК вимкнули посеред оновлення
 
     $loop = [Math]::Max(2, [int](Get-Cfg 'LoopSeconds' 5))
@@ -888,22 +1207,42 @@ function Invoke-Probe {
     Add-Type -TypeDefinition $ProbeTypes -ErrorAction Stop
     if (-not (Test-Path -LiteralPath $ProbeDir)) { New-Item -ItemType Directory -Path $ProbeDir -Force -ErrorAction SilentlyContinue | Out-Null }
     $session = (Get-Process -Id $PID).SessionId
+    $pcSafe = ($env:COMPUTERNAME -replace '[^A-Za-z0-9_-]', '-')
+    if ($pcSafe.Length -gt 32) { $pcSafe = $pcSafe.Substring(0, 32) }
+    if (-not $pcSafe) { $pcSafe = 'pc' }
     $file = Join-Path $ProbeDir "probe-$session.json"
     $tmp = "$file.tmp"
     while ($true) {
         try {
             $fg = ([VadeProbe]::ForegroundInfo()) -split "`t", 2
-            $fgProc = try { (Get-Process -Id ([int]$fg[0]) -ErrorAction Stop).ProcessName } catch { '' }
+            $fgProc = try { Clear-ControlChars ((Get-Process -Id ([int]$fg[0]) -ErrorAction Stop).ProcessName) 64 } catch { '' }
+            $fgTitle = Clear-ControlChars $fg[1] 120
+            $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $winList = @(Get-WindowList | Select-Object -First 40 | ForEach-Object {
+                [pscustomobject]@{
+                    proc  = Clear-ControlChars $_.proc 48
+                    title = Clear-ControlChars $_.title 96
+                }
+            })
             $data = [ordered]@{
-                time    = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                pc      = $pcSafe
+                ts      = $nowUnix
+                time    = $nowUnix
+                type    = 'probe'
                 session = $session
-                user    = "$env:USERDOMAIN\$env:USERNAME"
+                user    = Clear-ControlChars "$env:USERDOMAIN\$env:USERNAME" 128
                 idleSec = [int]([VadeProbe]::IdleMs() / 1000)
                 locked  = [VadeProbe]::Locked()
-                fg      = @{ proc = $fgProc; title = $fg[1] }
-                windows = @(Get-WindowList | Select-Object -First 60)
+                fg      = @{ proc = $fgProc; title = $fgTitle }
+                windows = $winList
             }
-            Set-Content -LiteralPath $tmp -Value ($data | ConvertTo-Json -Depth 4 -Compress) -Encoding UTF8
+            $json = $data | ConvertTo-Json -Depth 4 -Compress
+            while ([System.Text.Encoding]::UTF8.GetByteCount($json) -gt 4096 -and $data.windows.Count -gt 0) {
+                $keep = [Math]::Floor($data.windows.Count / 2)
+                $data.windows = if ($keep -gt 0) { @($data.windows | Select-Object -First $keep) } else { @() }
+                $json = $data | ConvertTo-Json -Depth 4 -Compress
+            }
+            Set-Content -LiteralPath $tmp -Value $json -Encoding UTF8
             Move-Item -LiteralPath $tmp -Destination $file -Force
         } catch { }
         Start-Sleep -Seconds 3
