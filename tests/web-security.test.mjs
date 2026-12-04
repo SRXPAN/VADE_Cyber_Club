@@ -262,7 +262,7 @@ test("2. No inline style= attributes in vade/*.html or app.js/tv.js templates, a
     assert.equal(/\bstyle\s*=/i.test(html), false, `${htmlFile} must not contain inline style=`);
   }
 
-  for (const jsFile of ["app.js", "tv.js"]) {
+  for (const jsFile of ["app.js", "tv.js", "club-map.js"]) {
     const js = readFileSync(resolve(VADE_DIR, jsFile), "utf8");
     assert.equal(/\bstyle\s*=\s*["'`]/i.test(js), false, `${jsFile} must not generate inline style="..." attributes`);
   }
