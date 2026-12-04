@@ -595,6 +595,53 @@ button {
   }
 }
 
+/* ---------- Промо-смужка (promoBar) ---------- */
+
+.promo-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  max-width: 100%;
+  margin: 0 auto 16px;
+  padding: 9px 16px;
+  border: 1px solid rgba(46, 242, 196, 0.35);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 999px;
+  background: rgba(17, 19, 23, 0.85);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: border-color 0.15s, transform 0.15s;
+}
+
+.promo-bar:not(.promo-bar--static):hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.promo-bar__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+}
+
+.promo-bar__text {
+  min-width: 0;
+}
+
+.promo-bar__arrow {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
 /* ---------- Головна кнопка (бронювання) ---------- */
 
 .cta {
@@ -1284,6 +1331,22 @@ button {
 
 .hours__time {
   font-variant-numeric: tabular-nums;
+}
+
+.hours__note {
+  color: var(--accent-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.hours--exceptions {
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.hours__exception {
+  color: var(--text);
+  font-size: 13.5px;
 }
 
 .address {

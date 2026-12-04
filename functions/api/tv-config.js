@@ -16,15 +16,21 @@ import {
   runBackground,
 } from "../_lib/pcs.js";
 import { verifyAdminAuth } from "../_lib/auth.js";
+import {
+  TV_SCHEMA_VERSION,
+  SUPPORTED_TV_SCHEMA_VERSIONS,
+  TV_PUBLIC_MAX_BODY_BYTES,
+  defaultPublicTvConfig,
+  validatePublicTvPayload,
+  sanitizePublicTvConfig,
+} from "../_lib/tv-schema.js";
 
 const CHUNK_SIZE = 65536;
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
-// SVG виключено для запобігання XSS через активний XML/SVG-контент
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
-const SAFE_LOCAL_ASSET_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
-const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-const UNSAFE_URI_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob|about|filesystem):/i;
-const HTTP_URL_RE = /^https?:\/\//i;
+const MAX_BODY_BYTES = TV_PUBLIC_MAX_BODY_BYTES;
+
+export { TV_SCHEMA_VERSION, SUPPORTED_TV_SCHEMA_VERSIONS };
+export const defaultTvConfig = defaultPublicTvConfig;
+export const sanitizeTvConfig = sanitizePublicTvConfig;
 
 const tvSchemaReadyDbs = new WeakSet();
 async function ensureTvSchema(db) {
@@ -48,170 +54,6 @@ async function ensureTvSchema(db) {
     )
     .run();
   tvSchemaReadyDbs.add(db);
-}
-
-export function defaultTvConfig() {
-  return {
-    updatedAt: 0,
-    lang: "pl",
-    defaultSlideDurationSec: 8,
-    slides: [],
-    qrCards: [],
-  };
-}
-
-function isSafeImageRef(v) {
-  if (typeof v !== "string") return false;
-  const s = v.trim();
-  if (!s || s.length > 1_500_000) return false;
-  return SAFE_DATA_IMAGE_RE.test(s) || SAFE_LOCAL_ASSET_RE.test(s);
-}
-
-const INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-const INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-
-function isSafeQrText(v) {
-  if (typeof v !== "string") return false;
-  const cleaned = v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
-  if (!cleaned) return true;
-  // Видаляємо будь-які пробільні й невидимі Unicode-символи, щоб заблокувати "\u00A0javascript:" або "java\tscript:"
-  const collapsed = v.replace(INVISIBLE_OR_SPACE_RE, "");
-  if (UNSAFE_URI_SCHEME_RE.test(collapsed)) return false;
-  if (/:\/\//.test(collapsed) && (!HTTP_URL_RE.test(collapsed) || !HTTP_URL_RE.test(cleaned))) {
-    return false;
-  }
-  return true;
-}
-
-function sanitizeQrText(v) {
-  if (typeof v !== "string" || !isSafeQrText(v)) return "";
-  return v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
-}
-
-function isWifiQrText(v) {
-  return typeof v === "string" && /^WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
-}
-
-function normalizeScope(rawScope, qrText) {
-  if (rawScope === "lan" || rawScope === "public" || rawScope === "both") return rawScope;
-  return isWifiQrText(qrText) ? "lan" : "both";
-}
-
-function validateTvPayload(raw) {
-  for (const item of (Array.isArray(raw.slides) ? raw.slides : []).slice(0, 64)) {
-    if (!item || typeof item !== "object") continue;
-    if (typeof item.imageDataUrl === "string" && item.imageDataUrl.trim() && !isSafeImageRef(item.imageDataUrl)) {
-      return errorJson("bad_image", "Unsupported image format", 400);
-    }
-  }
-  for (const item of (Array.isArray(raw.qrCards) ? raw.qrCards : []).slice(0, 64)) {
-    if (!item || typeof item !== "object") continue;
-    for (const field of [item.qrImageDataUrl, item.bgImageDataUrl]) {
-      if (typeof field === "string" && field.trim() && !isSafeImageRef(field)) {
-        return errorJson("bad_image", "Unsupported image format", 400);
-      }
-    }
-    if (typeof item.qrText === "string" && item.qrText.trim() && !isSafeQrText(item.qrText)) {
-      return errorJson("bad_qr_text", "Unsafe QR text", 400);
-    }
-    if (typeof item.bgColor === "string" && item.bgColor.trim() && !HEX_COLOR_RE.test(item.bgColor.trim())) {
-      return errorJson("bad_color", "Invalid color format", 400);
-    }
-  }
-  return null;
-}
-
-function clampInt(v, min, max, fallback) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(n)));
-}
-
-function normalizeLang(v) {
-  if (v === "pl" || v === "ua" || v === "en") return v;
-  if (v === "uk") return "ua";
-  return "pl";
-}
-
-function cleanUniqueId(raw, used, prefix) {
-  let id = typeof raw === "string" ? raw.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) : "";
-  if (!id || used.has(id)) {
-    let n = used.size + 1;
-    while (used.has(`${prefix}-${n}`)) n++;
-    id = `${prefix}-${n}`;
-  }
-  used.add(id);
-  return id;
-}
-
-export function sanitizeTvConfig(raw) {
-  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  const defaultSlideDurationSec = clampInt(src.defaultSlideDurationSec, 5, 30, 8);
-  const updatedAtRaw = Number(src.updatedAt);
-  const updatedAt = Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.floor(updatedAtRaw) : Date.now();
-
-  const slideIds = new Set();
-  const slides = [];
-  for (const item of Array.isArray(src.slides) ? src.slides : []) {
-    if (slides.length >= 8) break;
-    if (!item || typeof item !== "object") continue;
-    const imageDataUrl = isSafeImageRef(item.imageDataUrl) ? item.imageDataUrl.trim() : "";
-    const mode = item.mode === "with_text" ? "with_text" : "image_only";
-    const title = typeof item.title === "string" ? item.title.trim().slice(0, 120) : "";
-    const subtitle = typeof item.subtitle === "string" ? item.subtitle.trim().slice(0, 220) : "";
-    const durationSec =
-      item.durationSec != null && item.durationSec !== ""
-        ? clampInt(item.durationSec, 5, 30, defaultSlideDurationSec)
-        : undefined;
-    slides.push({
-      id: cleanUniqueId(item.id, slideIds, "slide"),
-      enabled: item.enabled !== false,
-      imageDataUrl,
-      mode,
-      ...(title ? { title } : {}),
-      ...(subtitle ? { subtitle } : {}),
-      ...(durationSec !== undefined ? { durationSec } : {}),
-    });
-  }
-
-  const cardIds = new Set();
-  const qrCards = [];
-  for (const item of Array.isArray(src.qrCards) ? src.qrCards : []) {
-    if (qrCards.length >= 4) break;
-    if (!item || typeof item !== "object") continue;
-    const label = typeof item.label === "string" ? item.label.trim().slice(0, 40) : "";
-    const sublabel = typeof item.sublabel === "string" ? item.sublabel.trim().slice(0, 60) : "";
-    const qrSource = item.qrSource === "upload" ? "upload" : "generate";
-    const qrText = sanitizeQrText(item.qrText);
-    const scope = normalizeScope(item.scope, qrText);
-    if (scope === "lan" || isWifiQrText(qrText)) continue;
-    const qrImageDataUrl = isSafeImageRef(item.qrImageDataUrl) ? item.qrImageDataUrl.trim() : undefined;
-    const bgType = item.bgType === "image" ? "image" : "color";
-    const bgColorRaw = typeof item.bgColor === "string" ? item.bgColor.trim() : "";
-    const bgColor = HEX_COLOR_RE.test(bgColorRaw) ? bgColorRaw.toLowerCase() : "#161b26";
-    const bgImageDataUrl = isSafeImageRef(item.bgImageDataUrl) ? item.bgImageDataUrl.trim() : undefined;
-    qrCards.push({
-      id: cleanUniqueId(item.id, cardIds, "qr"),
-      enabled: item.enabled !== false,
-      label,
-      ...(sublabel ? { sublabel } : {}),
-      qrSource,
-      ...(qrText ? { qrText } : {}),
-      ...(qrImageDataUrl ? { qrImageDataUrl } : {}),
-      bgType,
-      bgColor,
-      ...(bgImageDataUrl ? { bgImageDataUrl } : {}),
-      scope,
-    });
-  }
-
-  return {
-    updatedAt,
-    lang: normalizeLang(src.lang),
-    defaultSlideDurationSec,
-    slides,
-    qrCards,
-  };
 }
 
 export async function onRequestGet(ctx) {
@@ -245,8 +87,7 @@ export async function onRequestGet(ctx) {
   try {
     const raw = chunks.map((r) => r.data).join("");
     const parsed = JSON.parse(raw);
-    const clean = sanitizeTvConfig(parsed);
-    if (!Number.isFinite(Number(parsed?.updatedAt))) clean.updatedAt = Number(meta.updated_at) || 0;
+    const clean = sanitizeTvConfig(parsed, Number(meta.updated_at) || 0);
     const response = json(clean, 200, { "Cache-Control": "public, max-age=15" });
     runBackground(ctx, putEdgeCache(request, "/api/tv-config", response.clone()));
     return response;
@@ -266,12 +107,10 @@ export async function onRequestPost(ctx) {
   if (!bodyResult.ok) return bodyResult.response;
 
   const parsed = bodyResult.data;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return errorJson("bad_payload", "Invalid payload", 400);
+  const validationError = validatePublicTvPayload(parsed);
+  if (validationError) {
+    return errorJson(validationError.code, validationError.message, validationError.status);
   }
-
-  const validationError = validateTvPayload(parsed);
-  if (validationError) return validationError;
 
   const clean = sanitizeTvConfig(parsed);
   if (!clean.updatedAt) clean.updatedAt = Date.now();
