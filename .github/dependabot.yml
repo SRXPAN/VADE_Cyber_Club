@@ -1,0 +1,16 @@
+version: 2
+updates:
+  # Щотижневе оновлення версій GitHub Actions у .github/workflows/
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  # Проєкт зараз не використовує сторонніх npm-залежностей (zero-dependency Node.js / Cloudflare Pages).
+  # Якщо в майбутньому буде додано package.json та залежності npm, розкоментуйте блок нижче:
+  # - package-ecosystem: "npm"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   open-pull-requests-limit: 10

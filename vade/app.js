@@ -22,7 +22,39 @@
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ESC[ch]);
   const icon = (name, cls = "") => `<svg class="ico ${cls}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
-  const isWeb = (url) => /^https?:\/\//i.test(url);
+  const SAFE_REL_HREF_RE = /^(?:#[^\s]*|\/(?!\/)[^\s]*|[a-zA-Z0-9._-]+(?:\.html)?(?:[?#][^\s]*)?)$/;
+  const SAFE_PROTOCOLS = new Set(["https:", "http:", "tel:", "mailto:"]);
+  function safeHref(href) {
+    if (typeof href !== "string") return "#";
+    const trimmed = href.trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return "#";
+    if (/^(?:javascript|data|vbscript):/i.test(trimmed)) return "#";
+    if (SAFE_REL_HREF_RE.test(trimmed)) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      if (SAFE_PROTOCOLS.has(parsed.protocol)) return trimmed;
+    } catch {
+      return "#";
+    }
+    return "#";
+  }
+  const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+  const SAFE_CSS_VAR_RE = /^var\(--[a-zA-Z0-9_-]+\)$/;
+  function safeCssColor(val) {
+    const s = String(val ?? "").trim();
+    return SAFE_HEX_COLOR_RE.test(s) || SAFE_CSS_VAR_RE.test(s) ? s : "";
+  }
+  function applyAccentStyles(root = document) {
+    $$("[data-brand-color]", root).forEach((el) => {
+      const val = safeCssColor(el.dataset.brandColor);
+      if (val) el.style.setProperty("--brand", val);
+    });
+    $$("[data-accent-color]", root).forEach((el) => {
+      const val = safeCssColor(el.dataset.accentColor);
+      if (val) el.style.setProperty("--c", val);
+    });
+  }
+  const isWeb = (url) => /^https?:\/\//i.test(safeHref(url));
   const targetAttrs = (url) => (isWeb(url) ? ' target="_blank" rel="noopener"' : "");
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -258,7 +290,7 @@
   const MARKETING_TOOLS = [(T.ga4 || T.gtm) && "Google Ads", T.metaPixel && "Meta Pixel", T.tiktokPixel && "TikTok Pixel"].filter(Boolean);
 
   let consent = T.consentRequired === false ? { analytics: true, marketing: true } : store.get(CONSENT_KEY);
-  const loaded = { meta: false, tiktok: false, clarity: false };
+  const loaded = { ga4: false, gtm: false, meta: false, tiktok: false, clarity: false };
   const granted = (kind) => Boolean(consent && consent[kind]);
 
   window.dataLayer = window.dataLayer || [];
@@ -277,7 +309,6 @@
     };
   };
 
-  // integrity (SRI) — браузер виконає файл, лише якщо його хеш збігся: підмінений на CDN файл не запуститься
   function loadScript(src, integrity) {
     const script = document.createElement("script");
     script.async = true;
@@ -290,18 +321,34 @@
     return script;
   }
 
-  function initAnalytics() {
-    // Google Consent Mode v2: поки людина не погодилась, Google працює без cookies
-    gtag("consent", "default", { ...googleConsent(), wait_for_update: 500 });
+  function loadGa4() {
+    if (!T.ga4 || loaded.ga4) return;
+    loaded.ga4 = true;
+    loadScript(`https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(T.ga4)}`);
+    gtag("js", new Date());
+    gtag("config", T.ga4, T.debug ? { debug_mode: true } : {});
+  }
 
-    if (T.ga4) {
-      loadScript(`https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(T.ga4)}`);
-      gtag("js", new Date());
-      gtag("config", T.ga4, T.debug ? { debug_mode: true } : {});
-    }
-    if (T.gtm) {
-      window.dataLayer.push({ "gtm.start": Date.now(), event: "gtm.js" });
-      loadScript(`https://www.googletagmanager.com/gtm.js?id=${encodeURIComponent(T.gtm)}`);
+  function loadGtm() {
+    if (!T.gtm || loaded.gtm) return;
+    loaded.gtm = true;
+    window.dataLayer.push({ "gtm.start": Date.now(), event: "gtm.js" });
+    loadScript(`https://www.googletagmanager.com/gtm.js?id=${encodeURIComponent(T.gtm)}`);
+  }
+
+  function initAnalytics() {
+    // Consent-first: за замовчуванням усе відхилено, сторонні скрипти не вантажаться до явної згоди
+    window.dataLayer = window.dataLayer || [];
+    gtag("consent", "default", {
+      analytics_storage: "denied",
+      ad_storage: "denied",
+      ad_user_data: "denied",
+      ad_personalization: "denied",
+      wait_for_update: 500,
+    });
+
+    if (granted("analytics") || granted("marketing")) {
+      gtag("consent", "update", googleConsent());
     }
     applyConsent();
   }
@@ -390,6 +437,10 @@
     const analytics = granted("analytics");
     const marketing = granted("marketing");
 
+    if (analytics) {
+      loadGa4();
+      loadGtm();
+    }
     if (T.clarity) {
       if (analytics && !loaded.clarity) loadClarity();
       if (loaded.clarity) window.clarity("consent", analytics);
@@ -445,12 +496,12 @@
 
     if (T.debug) console.info("[VADE] подія:", name, params);
 
-    if (T.ga4) gtag("event", name, params);
+    if (T.ga4 && loaded.ga4) gtag("event", name, params);
     // Конверсія в GA4: натискання головної кнопки бронювання — це лід
-    if (type === "booking" && T.ga4 && typeof gtag === "function") {
+    if (type === "booking" && T.ga4 && loaded.ga4 && typeof gtag === "function") {
       gtag("event", "generate_lead", { event_category: "booking", event_label: "Booking Button Clicked" });
     }
-    if (T.gtm) window.dataLayer.push({ event: "vade_" + name, ...params });
+    if (T.gtm && loaded.gtm) window.dataLayer.push({ event: "vade_" + name, ...params });
     // Натискання «Забронювати» йде в Meta як стандартна подія Lead (конверсія), див. META_EVENTS
     if (loaded.meta && typeof window.fbq === "function") {
       if (META_EVENTS[type]) window.fbq("track", META_EVENTS[type], { content_name: info.label || name });
@@ -587,7 +638,7 @@
               ? `<ul class="socials" aria-label="${esc(ui("hero.socials"))}">${socials
                   .map(({ network, url }) => {
                     const [label, color] = NETWORKS[network];
-                    return `<li><a class="social" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${label}" title="${label}" style="--brand:${color}" data-track="social" data-id="${network}" data-label="${label}">${icon(network)}</a></li>`;
+                    return `<li><a class="social" href="${esc(safeHref(url))}" target="_blank" rel="noopener" aria-label="${label}" title="${label}" data-brand-color="${esc(safeCssColor(color))}" data-track="social" data-id="${network}" data-label="${label}">${icon(network)}</a></li>`;
                   })
                   .join("")}</ul>`
               : ""
@@ -611,7 +662,7 @@
     if (!r.url || !r.rating || !(Number(r.count) >= Number(r.showRatingFrom ?? 15))) return "";
     const rating = formatRating(r.rating);
     const count = pluralText("reviews.count", Number(r.count));
-    return `<a class="status status--chip" href="${esc(r.url)}" target="_blank" rel="noopener" data-no-utm data-track="review" data-id="rating_hero" data-label="Google rating" aria-label="${esc(ui("reviews.ratingLabel", { rating }))}, ${esc(count)}">${icon("star", "star")}<b>${esc(rating)}</b><span aria-hidden="true">·</span>${esc(count)}</a>`;
+    return `<a class="status status--chip" href="${esc(safeHref(r.url))}" target="_blank" rel="noopener" data-no-utm data-track="review" data-id="rating_hero" data-label="Google rating" aria-label="${esc(ui("reviews.ratingLabel", { rating }))}, ${esc(count)}">${icon("star", "star")}<b>${esc(rating)}</b><span aria-hidden="true">·</span>${esc(count)}</a>`;
   }
 
   // Адреса в шапці: одним натиском — маршрут у Google Maps
@@ -619,7 +670,7 @@
     const street = contacts.postal?.street || contacts.address;
     if (!street) return "";
     return `
-      <a class="hero__address" href="${esc(routeUrl)}" target="_blank" rel="noopener" data-no-utm data-track="route" data-id="route_hero" data-label="${esc(uiDef("location.route"))}">
+      <a class="hero__address" href="${esc(safeHref(routeUrl))}" target="_blank" rel="noopener" data-no-utm data-track="route" data-id="route_hero" data-label="${esc(uiDef("location.route"))}">
         ${icon("map-pin")}<span class="hero__street">${esc(street)}</span>
         <span class="hero__route">${icon("navigation")}${esc(ui("location.route"))}</span>
       </a>`;
@@ -647,7 +698,7 @@
     if (live.active !== true || !live.url) return "";
     const subtitle = t(live.subtitle);
     return `
-      <a class="live rise" href="${esc(live.url)}"${targetAttrs(live.url)} data-track="live" data-id="live_stream" data-label="${esc(tDef(live.text))}">
+      <a class="live rise" href="${esc(safeHref(live.url))}"${targetAttrs(live.url)} data-track="live" data-id="live_stream" data-label="${esc(tDef(live.text))}">
         <span class="live__badge"><span class="live__dot" aria-hidden="true"></span>${esc(ui("live.badge"))}</span>
         <span class="live__text">
           <span class="live__title">${esc(t(live.text))}</span>
@@ -662,7 +713,7 @@
     if (!b.url) return "";
     const subtitle = t(b.subtitle);
     return `
-      <a class="cta rise" href="${esc(b.url)}"${targetAttrs(b.url)} data-track="booking" data-id="booking" data-label="${esc(tDef(b.title))}">
+      <a class="cta rise" href="${esc(safeHref(b.url))}"${targetAttrs(b.url)} data-track="booking" data-id="booking" data-label="${esc(tDef(b.title))}">
         <span class="cta__icon">${icon("calendar-check")}</span>
         <span class="cta__text">
           <span class="cta__title">${esc(t(b.title))}</span>
@@ -677,7 +728,7 @@
     if (!f.url) return "";
     const subtitle = t(f.subtitle);
     return `
-      <a class="cta cta--site rise" href="${esc(f.url)}"${targetAttrs(f.url)} data-track="link" data-id="full_site" data-label="${esc(tDef(f.title))}">
+      <a class="cta cta--site rise" href="${esc(safeHref(f.url))}"${targetAttrs(f.url)} data-track="link" data-id="full_site" data-label="${esc(tDef(f.title))}">
         <span class="cta__icon">${icon("globe")}</span>
         <span class="cta__text">
           <span class="cta__title">${esc(t(f.title))}</span>
@@ -704,8 +755,8 @@
           const subtitle = t(link.subtitle);
           return `
         <li>
-          <a class="link" href="${esc(link.url)}"${targetAttrs(link.url)} data-track="${esc(link.type || "link")}" data-id="${esc(link.id || tDef(link.title))}" data-label="${esc(tDef(link.title))}">
-            <span class="link__icon" style="--c:${colorFor(link)}">${icon(link.icon || "link")}</span>
+          <a class="link" href="${esc(safeHref(link.url))}"${targetAttrs(link.url)} data-track="${esc(link.type || "link")}" data-id="${esc(link.id || tDef(link.title))}" data-label="${esc(tDef(link.title))}">
+            <span class="link__icon" data-accent-color="${esc(safeCssColor(colorFor(link)))}">${icon(link.icon || "link")}</span>
             <span class="link__body">
               <span class="link__title">${esc(t(link.title))}</span>
               ${subtitle ? `<span class="link__sub">${esc(subtitle)}</span>` : ""}
@@ -718,8 +769,8 @@
       </ul>`;
   }
 
-  const PH_POSITIONS = ["18%", "80%", "50%", "28%", "70%"];
-  const placeholderHtml = (item, i) => `<div class="slide__ph" style="--x:${PH_POSITIONS[i % PH_POSITIONS.length]}">${icon(item.icon || "gamepad-2")}</div>`;
+  const PH_VARIANTS = 6;
+  const placeholderHtml = (item, i) => `<div class="slide__ph slide__ph--${i % PH_VARIANTS}">${icon(item.icon || "gamepad-2")}</div>`;
 
   // Відео — за розширенням у шляху, тож ?параметри в посиланні не заважають (….mp4?raw=1)
   const isVideo = (src) => {
@@ -887,8 +938,8 @@
       r.writeUrl || r.url
         ? `
         <div class="reviews__actions">
-          ${r.writeUrl ? `<a class="btn btn--primary" href="${esc(r.writeUrl)}" target="_blank" rel="noopener" data-no-utm data-track="review" data-id="review_write" data-label="${esc(uiDef("reviews.write"))}">${icon("star")}${esc(ui("reviews.write"))}</a>` : ""}
-          ${r.url ? `<a class="btn btn--text" href="${esc(r.url)}" target="_blank" rel="noopener" data-no-utm data-track="review" data-id="review_all" data-label="${esc(uiDef("reviews.all"))}">${esc(ui("reviews.all"))}</a>` : ""}
+          ${r.writeUrl ? `<a class="btn btn--primary" href="${esc(safeHref(r.writeUrl))}" target="_blank" rel="noopener" data-no-utm data-track="review" data-id="review_write" data-label="${esc(uiDef("reviews.write"))}">${icon("star")}${esc(ui("reviews.write"))}</a>` : ""}
+          ${r.url ? `<a class="btn btn--text" href="${esc(safeHref(r.url))}" target="_blank" rel="noopener" data-no-utm data-track="review" data-id="review_all" data-label="${esc(uiDef("reviews.all"))}">${esc(ui("reviews.all"))}</a>` : ""}
         </div>
         ${r.writeUrl ? `<p class="section__note">${esc(ui("reviews.writeHint"))}</p>` : ""}`
         : "";
@@ -973,8 +1024,8 @@
         }
         </div>
         <div class="card__actions">
-          <a class="btn btn--primary" href="${esc(routeUrl)}" target="_blank" rel="noopener" data-no-utm data-track="route" data-id="route" data-label="${esc(uiDef("location.route"))}">${icon("navigation")}${esc(ui("location.route"))}</a>
-          ${phoneHref ? `<a class="btn btn--ghost" href="${esc(phoneHref)}" data-track="phone" data-id="phone_card" data-label="${esc(uiDef("location.call"))}">${icon("phone")}${esc(ui("location.call"))}</a>` : ""}
+          <a class="btn btn--primary" href="${esc(safeHref(routeUrl))}" target="_blank" rel="noopener" data-no-utm data-track="route" data-id="route" data-label="${esc(uiDef("location.route"))}">${icon("navigation")}${esc(ui("location.route"))}</a>
+          ${phoneHref ? `<a class="btn btn--ghost" href="${esc(safeHref(phoneHref))}" data-track="phone" data-id="phone_card" data-label="${esc(uiDef("location.call"))}">${icon("phone")}${esc(ui("location.call"))}</a>` : ""}
         </div>`
       : "";
 
@@ -986,7 +1037,7 @@
   function footerHtml() {
     const privacyUrl = t(site.privacyUrl);
     const cookieBtn = needsConsentUi ? `<button class="linklike" type="button" id="cookieSettings">${esc(ui("consent.settings"))}</button>` : "";
-    const privacy = privacyUrl ? `<a href="${esc(privacyUrl)}"${targetAttrs(privacyUrl)}>${esc(ui("footer.privacy"))}</a>` : "";
+    const privacy = privacyUrl ? `<a href="${esc(safeHref(privacyUrl))}"${targetAttrs(privacyUrl)}>${esc(ui("footer.privacy"))}</a>` : "";
     return `
       <p>© ${new Date().getFullYear()} ${esc(site.fullName || site.name)}</p>
       ${cookieBtn || privacy ? `<p class="footer__links">${cookieBtn}${privacy}</p>` : ""}`;
@@ -1101,7 +1152,7 @@
         <div class="pcs__bookactions">
           ${
             href
-              ? `<a class="btn btn--primary btn--sm" href="${esc(href)}"${targetAttrs(href)} data-track="booking" data-id="booking_pc_${pc.num}" data-label="${esc(ui("availability.map.bookPc", { n: pc.num }, DEFAULT_LANG))}">${icon(isTel ? "phone" : "calendar-check")}${esc(bookText)}</a>`
+              ? `<a class="btn btn--primary btn--sm" href="${esc(safeHref(href))}"${targetAttrs(href)} data-track="booking" data-id="booking_pc_${pc.num}" data-label="${esc(ui("availability.map.bookPc", { n: pc.num }, DEFAULT_LANG))}">${icon(isTel ? "phone" : "calendar-check")}${esc(bookText)}</a>`
               : ""
           }
           <button class="icon-btn icon-btn--sm" type="button" data-pc-clear aria-label="${esc(ui("share.close"))}">${icon("close")}</button>
@@ -1249,7 +1300,7 @@
       </div>
       ${
         href
-          ? `<a class="btn btn--primary pc-sheet__cta" href="${esc(href)}"${targetAttrs(href)} data-track="booking" data-id="booking_pc_${pc.num}" data-label="${esc(ui("availability.map.bookPc", { n: pc.num }, DEFAULT_LANG))}">${icon(isTel ? "phone" : "calendar-check")}${esc(bookText)}</a>`
+          ? `<a class="btn btn--primary pc-sheet__cta" href="${esc(safeHref(href))}"${targetAttrs(href)} data-track="booking" data-id="booking_pc_${pc.num}" data-label="${esc(ui("availability.map.bookPc", { n: pc.num }, DEFAULT_LANG))}">${icon(isTel ? "phone" : "calendar-check")}${esc(bookText)}</a>`
           : ""
       }`;
     sheet.hidden = false;
@@ -1389,6 +1440,7 @@
     $("#main").innerHTML =
       pcsSlotHtml() + linksHtml() + fullSiteHtml() + galleryHtml() + zonesHtml() + reviewsHtml() + locationHtml() + faqHtml();
     $("#footer").innerHTML = footerHtml();
+    applyAccentStyles();
     $$(".rise").forEach((el, i) => el.style.setProperty("--i", i));
     renderHeader();
     applyUtm();
@@ -1731,7 +1783,8 @@
       const area = document.createElement("textarea");
       area.value = text;
       area.setAttribute("readonly", "");
-      area.style.cssText = "position:fixed;opacity:0;";
+      area.style.position = "fixed";
+      area.style.opacity = "0";
       host.appendChild(area);
       area.select();
       document.execCommand("copy");
@@ -1754,9 +1807,6 @@
     ["facebook", (u) => `https://www.facebook.com/sharer/sharer.php?u=${u}`],
     ["x", (u, t) => `https://x.com/intent/tweet?url=${u}&text=${t}`],
   ];
-  const QR_LIB = "https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js";
-  // Хеш саме цієї версії (з cdnjs). Змінили версію в QR_LIB — візьміть новий хеш на cdnjs.com, інакше QR не з'явиться
-  const QR_LIB_SRI = "sha512-ZDSPMa/JM1D+7kdg2x3BsruQ6T/JpJo3jWDWkCZsP+5yVyp1KfESqLI+7RqB5k24F7p2cV7i2YHh/890y6P6Sw==";
   let qrState = "idle";
 
   function shareHtml() {
@@ -1765,7 +1815,7 @@
     const items = SHARE_TARGETS.map(([id, make]) => {
       const href = make(u, text);
       const [label, color] = NETWORKS[id];
-      return `<a class="share-item" href="${esc(href)}"${targetAttrs(href)} style="--c:${color}" data-track="share" data-id="${id}" data-label="${label}"><span class="share-item__icon">${icon(id)}</span>${label}</a>`;
+      return `<a class="share-item" href="${esc(href)}"${targetAttrs(href)} data-accent-color="${esc(safeCssColor(color))}" data-track="share" data-id="${id}" data-label="${label}"><span class="share-item__icon">${icon(id)}</span>${label}</a>`;
     }).join("");
     const native = navigator.share
       ? `<button class="share-item" type="button" id="nativeShare"><span class="share-item__icon">${icon("share-2")}</span>${esc(ui("share.more"))}</button>`
@@ -1797,34 +1847,42 @@
   function drawQr() {
     const box = $("#qr");
     const canvas = $("canvas", box);
-    const qr = window.qrcode(0, "M");
-    qr.addData(pageUrl);
-    qr.make();
-    const count = qr.getModuleCount();
+    const qrApi = window.VADE_QR;
+    if (!box || !canvas || !qrApi?.encodeMatrix) return false;
+    let matrix;
+    try {
+      matrix = qrApi.encodeMatrix(pageUrl);
+    } catch {
+      return false;
+    }
+    const count = matrix.size;
     const quiet = 4;
     const cell = Math.floor(canvas.width / (count + quiet * 2));
     const offset = Math.floor((canvas.width - cell * count) / 2);
     const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = "#0a0b0d";
     for (let r = 0; r < count; r++) {
       for (let c = 0; c < count; c++) {
-        if (qr.isDark(r, c)) ctx.fillRect(offset + c * cell, offset + r * cell, cell, cell);
+        if (matrix.modules[r * count + c]) ctx.fillRect(offset + c * cell, offset + r * cell, cell, cell);
       }
     }
     box.hidden = false;
+    return true;
   }
 
   function ensureQr() {
-    if (qrState !== "idle") return;
-    qrState = "loading";
-    const script = loadScript(QR_LIB, QR_LIB_SRI);
-    script.onload = () => {
-      qrState = "ready";
+    if (qrState === "ready") {
       drawQr();
-    };
-    script.onerror = () => (qrState = "error"); // без інтернету блок QR просто не з'явиться
+      return;
+    }
+    if (!window.VADE_QR?.encodeMatrix) {
+      qrState = "error";
+      return;
+    }
+    qrState = drawQr() ? "ready" : "error";
   }
 
   function downloadQr() {
@@ -1843,6 +1901,7 @@
     const dialog = $("#share");
     if (!dialog) return;
     dialog.innerHTML = shareHtml();
+    applyAccentStyles(dialog);
     if (qrState === "ready") drawQr();
   }
 
@@ -1893,17 +1952,17 @@
     const buttons = [];
     if (mapsQuery) {
       buttons.push(
-        `<a class="actionbar__btn" href="${esc(routeUrl)}" target="_blank" rel="noopener" data-no-utm data-track="route" data-id="route_bar" data-label="${esc(uiDef("location.route"))}">${icon("navigation")}<span>${esc(ui("location.route"))}</span></a>`
+        `<a class="actionbar__btn" href="${esc(safeHref(routeUrl))}" target="_blank" rel="noopener" data-no-utm data-track="route" data-id="route_bar" data-label="${esc(uiDef("location.route"))}">${icon("navigation")}<span>${esc(ui("location.route"))}</span></a>`
       );
     }
     if (phoneHref && b.url !== phoneHref) {
       buttons.push(
-        `<a class="actionbar__btn" href="${esc(phoneHref)}" data-track="phone" data-id="phone_bar" data-label="${esc(uiDef("location.call"))}">${icon("phone")}<span>${esc(ui("location.call"))}</span></a>`
+        `<a class="actionbar__btn" href="${esc(safeHref(phoneHref))}" data-track="phone" data-id="phone_bar" data-label="${esc(uiDef("location.call"))}">${icon("phone")}<span>${esc(ui("location.call"))}</span></a>`
       );
     }
     if (b.url) {
       buttons.push(
-        `<a class="actionbar__btn actionbar__btn--primary" href="${esc(b.url)}"${targetAttrs(b.url)} data-track="booking" data-id="booking_bar" data-label="${esc(tDef(b.title))}">${icon(/^tel:/i.test(b.url) ? "phone" : "calendar-check")}<span>${esc(t(b.title))}</span></a>`
+        `<a class="actionbar__btn actionbar__btn--primary" href="${esc(safeHref(b.url))}"${targetAttrs(b.url)} data-track="booking" data-id="booking_bar" data-label="${esc(tDef(b.title))}">${icon(/^tel:/i.test(b.url) ? "phone" : "calendar-check")}<span>${esc(t(b.title))}</span></a>`
       );
     }
     bar.innerHTML = buttons.join("");
@@ -2173,7 +2232,7 @@
     const nav = $("#siteNav");
     if (nav) {
       nav.setAttribute("aria-label", ui("nav.label"));
-      nav.innerHTML = items.map((item) => `<a class="site-nav__link" href="${item.href}">${esc(item.label)}</a>`).join("");
+      nav.innerHTML = items.map((item) => `<a class="site-nav__link" href="${esc(safeHref(item.href))}">${esc(item.label)}</a>`).join("");
     }
 
     const headerBook = $("#headerBook");
@@ -2181,7 +2240,7 @@
     if (headerBook) {
       if (b.url) {
         headerBook.hidden = false;
-        headerBook.href = b.url;
+        headerBook.href = safeHref(b.url);
         if (isWeb(b.url)) {
           headerBook.target = "_blank";
           headerBook.rel = "noopener";
@@ -2222,13 +2281,13 @@
           <button class="icon-btn" type="button" data-nav-close aria-label="${esc(ui("share.close"))}">${icon("close")}</button>
         </div>
         <nav class="nav-drawer__links" aria-label="${esc(ui("nav.label"))}">
-          ${items.map((item) => `<a class="nav-drawer__link" href="${item.href}" data-nav-close>${esc(item.label)}${icon("chevron-right")}</a>`).join("")}
+          ${items.map((item) => `<a class="nav-drawer__link" href="${esc(safeHref(item.href))}" data-nav-close>${esc(item.label)}${icon("chevron-right")}</a>`).join("")}
         </nav>
         ${langButtons}
         <div class="nav-drawer__actions">
           ${
             b.url
-              ? `<a class="btn btn--primary" href="${esc(b.url)}"${targetAttrs(b.url)} data-nav-close data-track="booking" data-id="booking_drawer" data-label="${esc(tDef(b.title))}">${icon(/^tel:/i.test(b.url) ? "phone" : "calendar-check")}${esc(t(b.title))}</a>`
+              ? `<a class="btn btn--primary" href="${esc(safeHref(b.url))}"${targetAttrs(b.url)} data-nav-close data-track="booking" data-id="booking_drawer" data-label="${esc(tDef(b.title))}">${icon(/^tel:/i.test(b.url) ? "phone" : "calendar-check")}${esc(t(b.title))}</a>`
               : ""
           }
           <button class="btn btn--ghost" type="button" data-drawer-share>${icon("share-2")}${esc(ui("share.title"))}</button>

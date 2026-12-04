@@ -954,6 +954,13 @@ button {
   stroke-width: 1.5;
 }
 
+.slide__ph--0 { --x: 18%; }
+.slide__ph--1 { --x: 80%; }
+.slide__ph--2 { --x: 50%; }
+.slide__ph--3 { --x: 28%; }
+.slide__ph--4 { --x: 70%; }
+.slide__ph--5 { --x: 38%; }
+
 .carousel__nav {
   display: flex;
   align-items: center;

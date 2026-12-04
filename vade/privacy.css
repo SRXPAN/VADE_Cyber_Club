@@ -1,0 +1,653 @@
+/* VADE Cyber Club — стилі сторінки політики приватності (RODO / GDPR) */
+
+:root {
+  --bg: #0a0b0d;
+  --surface: #111317;
+  --surface-2: #171a1f;
+  --surface-3: #1f2329;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #f4f5fa;
+  --muted: #a4aab3;
+  --faint: #737a84;
+  --accent: #2ef2c4;
+  --accent-deep: #0a9e86;
+  --accent-2: #e040fb;
+  --on-accent: #03140f;
+  --warn: #ffd166;
+  --bad: #ff4d85;
+  --radius: 18px;
+  --font-display: "Unbounded", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Manrope", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 16px/1.6 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  filter: brightness(1.1);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* ---------- Фон ---------- */
+
+.bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(640px 420px at 12% -8%, rgba(46, 242, 196, 0.2), transparent 70%),
+    radial-gradient(520px 420px at 105% 6%, rgba(224, 64, 251, 0.12), transparent 70%);
+}
+
+/* ---------- Шапка ---------- */
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 45;
+  border-bottom: 1px solid var(--border);
+  background: rgba(10, 11, 13, 0.86);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  backdrop-filter: blur(14px) saturate(1.25);
+}
+
+.site-header__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  width: 100%;
+  max-width: 1040px;
+  min-height: 62px;
+  margin: 0 auto;
+  padding: 8px clamp(14px, 2.5vw, 28px);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  min-height: 44px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.brand__logo {
+  display: block;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.brand__name {
+  font: 800 clamp(15px, 1.5vw, 18px) / 1 var(--font-display);
+  letter-spacing: 0.08em;
+}
+
+.site-header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.lang-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: rgba(17, 19, 23, 0.88);
+}
+
+.lang-switch__btn {
+  min-width: 38px;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--muted);
+  font: 700 12px/1 var(--font-display);
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.lang-switch__btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.lang-switch__btn[aria-pressed="true"] {
+  background: var(--accent);
+  box-shadow: 0 6px 18px -8px var(--accent);
+  color: var(--on-accent);
+  cursor: default;
+}
+
+/* ---------- Кнопки ---------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, filter 0.15s, transform 0.15s;
+}
+
+.btn:active {
+  transform: scale(0.97);
+}
+
+.btn--primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.btn--primary:hover {
+  filter: brightness(1.08);
+}
+
+.btn--ghost {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.btn--ghost:hover {
+  background: var(--surface-3);
+}
+
+.btn--text {
+  padding: 0 12px;
+  background: transparent;
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.btn--text:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.btn--sm {
+  min-height: 38px;
+  padding: 0 13px;
+  font-size: 13.5px;
+}
+
+/* ---------- Каркас документа ---------- */
+
+.page {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: clamp(20px, 3vw, 36px) clamp(14px, 2.5vw, 28px) calc(48px + env(safe-area-inset-bottom));
+}
+
+.privacy-main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+#privacyRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.noscript {
+  margin: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+/* ---------- Hero документа ---------- */
+
+.privacy-hero {
+  padding: clamp(20px, 3vw, 30px);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: linear-gradient(155deg, rgba(23, 26, 31, 0.94), rgba(17, 19, 23, 0.96));
+  box-shadow: 0 16px 40px -24px rgba(0, 0, 0, 0.85);
+}
+
+.privacy-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid rgba(46, 242, 196, 0.35);
+  border-radius: 999px;
+  background: rgba(46, 242, 196, 0.08);
+  color: var(--accent);
+  font: 700 11.5px/1.2 var(--font-display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.privacy-title {
+  margin: 14px 0 10px;
+  font: 800 clamp(22px, 3.2vw, 34px) / 1.2 var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+.privacy-lead {
+  margin: 0;
+  color: var(--muted);
+  font-size: clamp(14.5px, 1.4vw, 16px);
+  max-width: 72ch;
+}
+
+.privacy-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.privacy-meta__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.privacy-meta__label {
+  color: var(--faint);
+}
+
+.toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.toc__link {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.toc__link:hover {
+  border-color: var(--accent);
+  background: var(--surface-3);
+  color: var(--accent);
+}
+
+/* ---------- Секції / картки ---------- */
+
+.privacy-card {
+  padding: clamp(18px, 2.6vw, 26px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: rgba(17, 19, 23, 0.92);
+  scroll-margin-top: 84px;
+}
+
+.privacy-card--accent {
+  border-color: rgba(46, 242, 196, 0.32);
+  background: linear-gradient(160deg, rgba(17, 24, 24, 0.95), rgba(17, 19, 23, 0.95));
+}
+
+.privacy-card__title {
+  margin: 0 0 12px;
+  font: 700 clamp(17px, 2vw, 20px) / 1.3 var(--font-display);
+  color: var(--text);
+}
+
+.privacy-card p {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+
+.privacy-card p:last-child {
+  margin-bottom: 0;
+}
+
+.privacy-list {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  color: var(--muted);
+}
+
+.privacy-list li {
+  margin-bottom: 8px;
+}
+
+.privacy-list li:last-child {
+  margin-bottom: 0;
+}
+
+.privacy-list strong,
+.privacy-card strong {
+  color: var(--text);
+}
+
+/* ---------- Реквізити з плейсхолдерами ---------- */
+
+.entity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.entity-field {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.entity-field__label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--faint);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.entity-field__val {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.entity-field__val--placeholder {
+  color: var(--warn);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+/* ---------- Таблиця cookies ---------- */
+
+.table-wrap {
+  margin-top: 14px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.cookie-table {
+  width: 100%;
+  min-width: 580px;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+
+.cookie-table th,
+.cookie-table td {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.cookie-table th {
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.cookie-table td {
+  color: var(--muted);
+}
+
+.cookie-table tr:last-child td {
+  border-bottom: 0;
+}
+
+/* ---------- Керування згодою на cookies ---------- */
+
+.consent-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 14px;
+}
+
+.consent-status-bar__state {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.consent-controls {
+  margin: 10px 0 14px;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.switch-row:last-child {
+  border-bottom: 1px solid var(--border);
+}
+
+.switch-row--locked {
+  cursor: default;
+}
+
+.switch-row b {
+  display: block;
+  color: var(--text);
+  font-size: 14.5px;
+}
+
+.switch-row small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-3);
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.2s;
+}
+
+.switch:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.switch:checked::after {
+  transform: translateX(18px);
+}
+
+.switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.consent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.consent-feedback {
+  margin: 12px 0 0;
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 600;
+  min-height: 22px;
+}
+
+/* ---------- Футер ---------- */
+
+.footer {
+  margin-top: 28px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  color: var(--faint);
+  font-size: 13.5px;
+}
+
+.footer p {
+  margin: 0;
+}
+
+.footer__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.footer a {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.footer a:hover {
+  color: var(--accent);
+}
+
+/* ---------- Мобільна адаптація ---------- */
+
+@media (max-width: 640px) {
+  .site-header__inner {
+    padding: 8px 12px;
+  }
+
+  .back-btn {
+    flex: 1 1 auto;
+    min-height: 36px;
+  }
+
+  .consent-actions .btn {
+    flex: 1 1 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .btn,
+  .lang-switch__btn,
+  .switch,
+  .switch::after,
+  .toc__link {
+    transition: none;
+  }
+}

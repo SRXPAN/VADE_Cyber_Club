@@ -1,0 +1,10 @@
+# Власники безпеки (Security Code Owners)
+# УВАГА: перед увімкненням branch protection замініть @vade-security-owner на реальний GitHub handle власника (або @org/security-team).
+
+/.github/                  @vade-security-owner
+/functions/                @vade-security-owner
+/agent/                    @vade-security-owner
+/vade/_headers             @vade-security-owner
+/scripts/                  @vade-security-owner
+/SECURITY.md               @vade-security-owner
+/docs/HUMAN_ACTIONS.md     @vade-security-owner

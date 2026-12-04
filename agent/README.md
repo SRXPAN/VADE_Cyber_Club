@@ -48,14 +48,14 @@ Senet не дає API, тому стан кожного ПК визначає м
 -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 40 | ForEach-Object { [char]$_ })
 ```
 
-У проєкті є `wrangler.toml`, а він для Cloudflare Pages — головний: прив'язки, додані в панелі, ігноруються. Тому база підключається через файл.
+У проєкті є `wrangler.toml`, а він для Cloudflare Pages — головний: прив'язки й несекретні змінні (`[vars]`), додані в панелі, ігноруються або конфліктують із `wrangler.toml`. Тому база D1 та перехідний прапорець `LEGACY_TOKENS` підключаються через `wrangler.toml`, а всі токени-секрети задаються через Cloudflare Secrets.
 
-1. Cloudflare → **Storage & Databases → D1 SQL Database → Create** → назва `vade-pcs` → скопіюйте **Database ID**.
-2. У `wrangler.toml` розкоментуйте блок `[[d1_databases]]` (приберіть `# `) і вставте ID замість `ВСТАВТЕ_СЮДИ_ID`.
-3. Проєкт Pages → Settings → **Variables and Secrets** → Add → тип **Secret**, ім'я `AGENT_TOKEN`, значення — ваш секрет (Production).
-4. Commit і push у GitHub — Cloudflare сам зробить новий деплой.
+1. Cloudflare → **Storage & Databases → D1 SQL Database → Create** → назва `vade-pcs` → скопіюйте **Database ID** (у проєкті вже прописано у `wrangler.toml`).
+2. Проєкт Pages → Settings → **Variables and Secrets** → Add → тип **Secret** (або `npx wrangler pages secret put`): задайте окремі секрети `AGENT_MASTER`, `ADMIN_TOKEN` і `VADE_TOKEN` (секрети НЕ можна записувати у `wrangler.toml`).
+3. Перехідний прапорець `LEGACY_TOKENS = "true"` уже заданий у `wrangler.toml` (`[vars]`). Щоб вимкнути прийом старого `AGENT_TOKEN` після оновлення всіх ПК: змініть `LEGACY_TOKENS = "true"` на `"false"` у `wrangler.toml` через PR на GitHub (деплой відбудеться автоматично), після чого видаліть секрет `AGENT_TOKEN` із Cloudflare.
+4. Commit / merge PR у GitHub — Cloudflare сам зробить новий деплой.
 
-Або з комп'ютера: `npx wrangler d1 create vade-pcs`, вставити ID у `wrangler.toml`, `npx wrangler pages secret put AGENT_TOKEN`, `npx wrangler pages deploy`.
+Або з комп'ютера: `npx wrangler d1 create vade-pcs`, вставити ID у `wrangler.toml`, `npx wrangler pages secret put AGENT_MASTER` (та `ADMIN_TOKEN`, `VADE_TOKEN`), `npx wrangler pages deploy`.
 Таблиця в базі створюється сама.
 
 **Перевірка:** відкрийте `https://vade-cyberclub.pages.dev/api/status` — має бути `{"updated":…,"total":0,"pcs":[]}`.
@@ -63,17 +63,31 @@ Senet не дає API, тому стан кожного ПК визначає м
 
 ## 2. Встановити на ПК
 
-1. В `agent.config.psd1` впишіть **Token** і перевірте **SiteUrl**, `Steam.User`, **Zone**.
+1. Перевірте **SiteUrl**, `Steam.User`, **Zone** у `agent.config.psd1`.
+   **Важливо:** реальний токен у `agent.config.psd1` зберігати **не потрібно** — там лишається `Token = 'CHANGE_ME'` (лише для legacy-міграції) та `TokenDpapiPath = 'secrets\agent-token.dpapi'`.
    Номер ПК на сайті береться з імені комп'ютера (`VADE-PC07` → `PC 7`). Інші зони — у `ZoneByPc`, напр. `'*PC2[1-5]' = 'Bootcamp 5×5'`.
-2. Скопіюйте папку `agent` на ПК (флешка, мережа) і запустіть **install.bat**. Він:
+2. Скопіюйте папку `agent` на ПК (флешка, мережа) і запустіть **install.bat** (або `install.ps1` із параметрами):
    - скопіює все в `C:\VadeAgent` і закриє папку від запису звичайним користувачам (скрипт працює від SYSTEM — гравець не повинен мати змоги його змінити);
-   - завантажить SteamCMD і попросить увійти клубним акаунтом Steam (пароль + Steam Guard) — як старий скрипт;
+   - створить папку `C:\VadeAgent\secrets` із відключеним спадкуванням прав (`icacls /inheritance:r`) та доступом **ЛИШЕ для `NT AUTHORITY\SYSTEM` і `BUILTIN\Administrators`** (без будь-яких прав для `Users`) і зашифрує токен через **DPAPI LocalMachine** у `secrets\agent-token.dpapi`;
+   - підтримує автоматичний розрахунок per-PC токена з майстер-секрету: `install.ps1 -MasterSecret '...'` обчислює `HMAC-SHA256(MasterSecret, "vade-pc-v1:" + PcId)` (lowercase hex);
+   - якщо в `agent.config.psd1` тимчасово залишено старий відкритий `Token`, інсталятор та `vade-agent.ps1` автоматично перенесуть його у DPAPI й скинуть `Token = 'CHANGE_ME'`;
+   - завантажить SteamCMD **лише по HTTPS** (`https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip`), перевірить цифровий підпис **Valve Corp.** (`Get-AuthenticodeSignature`) та SHA-256 (`SteamCmdZipSha256` / `SteamCmdExeSha256`, або залогує фактичний SHA-256 для аудиту);
    - **видалить старе завдання «Club Night»** від `club_night.bat`;
-   - створить три завдання Windows у папці `\VADE\`: `Agent` (SYSTEM, з увімкненням ПК), `Probe` (помічник у сесії користувача), `Update` (оновлення від вашого облікового запису — попросить пароль Windows, як раніше);
+   - створить три завдання Windows у папці `\VADE\`:
+     - `Agent` (`SYSTEM`, з увімкненням ПК, `-ExecutionPolicy RemoteSigned`);
+     - `Probe` (помічник у сесії користувача, `RunLevel=Limited`, без доступу до секретів);
+     - `Update` — рекомендовано запускати від окремого непривілейованого акаунта без прав адміністратора: `install.ps1 -UpdateUser VadeUpdater` (завдання створюється з `RunLevel=Limited`, без `Highest`, із мінімальними правами запису лише на `logs`, `state` та папку SteamCMD — у цьому режимі оновлення SteamCMD працює штатно, тоді як режим `warmup` потребує доступу до `club-logins`). Мовчазний fallback на `SYSTEM` вимкнено; за крайньої потреби для `warmup` потрібно явно передати `-AllowSystemUpdate`. За замовчуванням для задач використовується `-ExecutionPolicy RemoteSigned` (можна змінити параметром `-ExecutionPolicy AllSigned` після локального підпису скриптів або `-ExecutionPolicy Bypass` як fallback);
    - надішле тестовий звіт на сайт і покаже стан.
 3. На першому ПК запустіть **learn.bat**, покладіть `senet-learned.psd1` поруч з `install.bat` і ставте на решту ПК.
 
-Оновити агента або змінити налаштування на всіх ПК — та сама папка і `install.bat` ще раз. Зміни в `C:\VadeAgent\agent.config.psd1` агент підхоплює сам за кілька секунд.
+Оновити агента або змінити налаштування на всіх ПК — та сама папка і `install.bat` ще раз (існуючий `secrets\agent-token.dpapi` збережеться). Зміни в `C:\VadeAgent\agent.config.psd1` агент підхоплює сам за кілька секунд.
+
+### Безпека та ротація токенів (`rotate-token.bat`)
+
+- **Ізоляція секрету (DPAPI LocalMachine):** файл `C:\VadeAgent\secrets\agent-token.dpapi` розшифровується тільки на цьому ПК процесами `SYSTEM` або адміністраторів. Гравець за ПК (`Users`) не може ані прочитати секрет, ані запустити `-Probe` із доступом до конфігу (режим `-Probe` виходить до читання конфігурації й секретів).
+- **Ротація токена на ПК:** запустіть від адміністратора `C:\VadeAgent\rotate-token.bat` (або `rotate-token.ps1 -MasterSecret '...' -RestartAgent` / `rotate-token.ps1 -Token '...'`). Скрипт оновить `secrets\agent-token.dpapi`, перевірить ACL папки `secrets` та очистить legacy `Token`, якщо він був у конфігу. Агент підхоплює оновлений DPAPI-файл автоматично (за часом зміни файлу) або після `-RestartAgent`.
+- **Перевірка SteamCMD:** можна зафіксувати очікувані хеші `SteamCmdZipSha256` та `SteamCmdExeSha256` у блоці `Steam` файлу `agent.config.psd1`. Якщо поля порожні — обов'язково перевіряється дійсний Authenticode-підпис `Valve Corp.`, а фактичний SHA-256 пишеться в журнал. При невалідному підписі `steamcmd.exe` негайно видаляється.
+- **Захист від підміни шляхів (`ReparsePoint`) і валідація `probe-*.json`:** перед читанням `probe-*.json` (відкриття через обмежений `FileStream` до `4096` байт із ре-перевіркою атрибутів проти TOCTOU, сувора перевірка `pc`, `ts`, очищення `user`/`session`/`type`), а також у `Clear-Temp`, `Clear-SteamCache`, `Update-ViaWarmup`, `Remove-PathSafe` (`Remove-TreeSafe`), `Remove-IniSections`, `Remove-VdfBlocks` та `TextReplace` агент перевіряє шлях і батьківські директорії на NTFS junction/symlink (`Test-SafeNoReparsePoint`).
 
 ## 3. Оновлення ігор з інших лаунчерів
 
@@ -110,6 +124,7 @@ Senet не дає API, тому стан кожного ПК визначає м
 | `agent.config.psd1` | **усі налаштування** (коментарі всередині) |
 | `vade-agent.ps1` | сам агент |
 | `install.bat` / `uninstall.bat` | встановити / прибрати завдання |
+| `rotate-token.bat` / `rotate-token.ps1` | ротація per-PC токена або деривація з `MasterSecret` у DPAPI |
 | `learn.bat` | навчити розпізнавати сесію Senet |
 | `status.bat` | що агент бачить зараз |
 | `save-club-login.bat` | зберегти клубний вхід лаунчера для оновлень |

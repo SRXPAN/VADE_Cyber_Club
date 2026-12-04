@@ -21,8 +21,10 @@
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (ch) => ESC[ch]);
   const isDict = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-  const SAFE_DATA_IMAGE_RE = /^data:image\/(?:webp|jpeg|jpg|png|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
-  const SAFE_LOCAL_ASSET_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png|svg)$/i;
+  const SAFE_DATA_IMAGE_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
+  const SAFE_LOCAL_ASSET_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
+  const SAFE_BG_DATA_IMAGE_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
+  const SAFE_BG_LOCAL_ASSET_RE = /^(?:\/tv-assets\/[a-f0-9]{16}|(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+)\.(?:webp|jpg|jpeg|png)$/i;
   const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
   function normalizeLangCode(raw) {
@@ -211,6 +213,14 @@
     return SAFE_DATA_IMAGE_RE.test(trimmed) || SAFE_LOCAL_ASSET_RE.test(trimmed) ? trimmed : "";
   }
 
+  // Фон QR-карток приймає лише растрові PNG/JPEG/WebP data URI або локальні асети (без SVG)
+  function safeCardBgSrc(src) {
+    if (typeof src !== "string") return "";
+    const trimmed = src.trim();
+    if (!trimmed || trimmed.includes("..")) return "";
+    return SAFE_BG_DATA_IMAGE_RE.test(trimmed) || SAFE_BG_LOCAL_ASSET_RE.test(trimmed) ? trimmed : "";
+  }
+
   function showSlideAt(idx) {
     if (slideTimer) {
       clearTimeout(slideTimer);
@@ -250,8 +260,12 @@
       slideTimer = null;
     }
 
+    const isWifiText = (v) =>
+      typeof v === "string" && /^WIFI:/i.test(v.replace(/[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, ""));
     const slides = (Array.isArray(cfg?.slides) ? cfg.slides : []).filter((s) => s && s.enabled && safeImgSrc(s.imageDataUrl));
-    const cards = (Array.isArray(cfg?.qrCards) ? cfg.qrCards : []).filter((c) => c && c.enabled).slice(0, 4);
+    const cards = (Array.isArray(cfg?.qrCards) ? cfg.qrCards : [])
+      .filter((c) => c && c.enabled && (c.scope || "both") !== "lan" && !isWifiText(c.qrText))
+      .slice(0, 4);
 
     if (!slides.length && !cards.length) {
       rightEl.hidden = true;
@@ -306,14 +320,14 @@
     if (cards.length) {
       qrRowEl.hidden = false;
       qrRowEl.style.setProperty("--qr-cols", String(cards.length));
-      qrRowEl.innerHTML = cards
-        .map((card) => {
-          const bgImg = card.bgType === "image" ? safeImgSrc(card.bgImageDataUrl) : "";
-          const bgColor = HEX_COLOR_RE.test(String(card.bgColor || "").trim()) ? card.bgColor.trim() : "#161b26";
-          const cardStyle = bgImg
-            ? `background-image:url('${esc(bgImg)}');background-color:${esc(bgColor)}`
-            : `background:${esc(bgColor)}`;
-
+      const cardMeta = cards.map((card) => {
+        const bgImg = card.bgType === "image" ? safeCardBgSrc(card.bgImageDataUrl) : "";
+        const bgColor = HEX_COLOR_RE.test(String(card.bgColor || "").trim()) ? card.bgColor.trim() : "#161b26";
+        const accentColor = HEX_COLOR_RE.test(String(card.accentColor || "").trim()) ? card.accentColor.trim() : bgColor;
+        return { card, bgImg, bgColor, accentColor };
+      });
+      qrRowEl.innerHTML = cardMeta
+        .map(({ card, bgImg }) => {
           let qrSrc = "";
           if (card.qrSource === "upload") {
             qrSrc = safeImgSrc(card.qrImageDataUrl);
@@ -326,7 +340,7 @@
           }
 
           return `
-            <div class="tv-qr-card${bgImg ? " tv-qr-card--has-bg" : ""}" style="${cardStyle}">
+            <div class="tv-qr-card${bgImg ? " tv-qr-card--has-bg" : ""}">
               <div class="tv-qr-card__box">
                 ${qrSrc ? `<img src="${esc(qrSrc)}" alt="${esc(card.label || "QR")}">` : ""}
               </div>
@@ -337,6 +351,14 @@
             </div>`;
         })
         .join("");
+      qrRowEl.querySelectorAll(".tv-qr-card").forEach((el, idx) => {
+        const meta = cardMeta[idx];
+        if (!meta) return;
+        el.style.setProperty("--tv-accent", meta.accentColor);
+        el.style.backgroundColor = meta.bgColor;
+        if (meta.accentColor !== "#161b26") el.style.borderColor = meta.accentColor;
+        if (meta.bgImg) el.style.backgroundImage = `url("${meta.bgImg}")`;
+      });
     } else {
       qrRowEl.hidden = true;
       qrRowEl.innerHTML = "";
@@ -359,7 +381,7 @@
       lang: cfg.lang,
       dur: cfg.defaultSlideDurationSec,
       slides: (cfg.slides || []).map((s) => `${s.id}:${s.enabled}:${s.mode}:${s.title}:${s.subtitle}:${s.durationSec}:${(s.imageDataUrl || "").length}`),
-      cards: (cfg.qrCards || []).map((c) => `${c.id}:${c.enabled}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${(c.qrImageDataUrl || "").length}:${(c.bgImageDataUrl || "").length}`),
+      cards: (cfg.qrCards || []).map((c) => `${c.id}:${c.enabled}:${c.scope || "both"}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${(c.qrImageDataUrl || "").length}:${(c.bgImageDataUrl || "").length}`),
     });
     if (sig === lastConfigSig) return;
     lastConfigSig = sig;
