@@ -1057,6 +1057,11 @@
   const isMobileViewport = () => window.matchMedia("(max-width: 767px)").matches;
 
   const M = window.VADE_CLUB_MAP;
+  if (typeof M.onLayoutChange === "function") {
+    M.onLayoutChange(() => {
+      if (pcData) renderAvailability();
+    });
+  }
   const normPcState = (state) => M.normState(state);
   const extractPcNum = (pc) => M.extractNum(pc);
   const pcsOnline = () => (pcData ? pcData.pcs.filter((pc) => normPcState(pc.state) !== "offline") : []);

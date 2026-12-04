@@ -200,6 +200,10 @@
     renderUpdated(data);
   }
 
+  if (typeof M.onLayoutChange === "function") {
+    M.onLayoutChange(() => renderMap(lastData));
+  }
+
   // ---------- Права панель: промо-банери 16:9 + ряд QR-карток ----------
   let lastConfigSig = "";
   let slideTimer = null;
@@ -421,6 +425,9 @@
   }
 
   async function pollTvConfig() {
+    if (typeof M.loadRemoteLayout === "function") {
+      void M.loadRemoteLayout(true);
+    }
     try {
       const res = await fetch("/api/tv-config", { cache: "no-store", headers: { Accept: "application/json" } });
       if (!res.ok) return;

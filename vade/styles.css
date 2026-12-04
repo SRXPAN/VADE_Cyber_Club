@@ -2425,6 +2425,29 @@ button {
   fill: rgba(224, 64, 251, 0.9);
 }
 
+.map-zbox__dyn-rect {
+  pointer-events: none;
+}
+
+.map-zbox__dyn-label {
+  font: 700 10.5px/1 var(--font-body);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.map-dyn-label {
+  fill: rgba(164, 175, 192, 0.85);
+  font: 700 12px/1 var(--font-body);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.map-dyn-label--stream {
+  fill: rgba(224, 64, 251, 0.92);
+}
+
 /* Мінімалістичні орієнтири (Вхід, Адмін + вогнегасник, WC) */
 .map-entrance-glow {
   stroke: var(--accent);
