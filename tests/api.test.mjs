@@ -1172,6 +1172,53 @@ test("API-02: tv-config rejects Unicode whitespace obfuscated javascript: scheme
   assert.equal(res.status, 400);
 });
 
+test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 2, accepts 1/2/omitted, rejects unsupported)", async () => {
+  const env = makeEnv();
+
+  // Default empty DB returns schemaVersion: 2
+  const emptyGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal(emptyGet.status, 200);
+  assert.equal((await emptyGet.json()).schemaVersion, 2);
+
+  // Legacy v1 DB record is normalized to schemaVersion: 2 on GET
+  env.DB.setTvRaw(JSON.stringify({ schemaVersion: 1, lang: "en", slides: [], qrCards: [] }));
+  const legacyGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal(legacyGet.status, 200);
+  const legacyJson = await legacyGet.json();
+  assert.equal(legacyJson.schemaVersion, 2);
+  assert.equal(legacyJson.lang, "en");
+
+  // POST accepts schemaVersion 1, 2, or omitted and normalizes stored config to 2
+  for (const version of [1, 2, undefined]) {
+    const body = version === undefined ? { lang: "pl", slides: [], qrCards: [] } : { schemaVersion: version, lang: "pl", slides: [], qrCards: [] };
+    const postRes = await tvConfigFn.onRequestPost(
+      makeCtx(req("https://vade.club/api/tv-config", { method: "POST", token: env.ADMIN_TOKEN, body }), env)
+    );
+    assert.equal(postRes.status, 200);
+
+    const getRes = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+    assert.equal(getRes.status, 200);
+    assert.equal((await getRes.json()).schemaVersion, 2);
+  }
+
+  // POST rejects unsupported schemaVersion values (3, "2", 0) with 400 bad_schema_version
+  for (const badVersion of [3, "2", 0]) {
+    const badRes = await tvConfigFn.onRequestPost(
+      makeCtx(
+        req("https://vade.club/api/tv-config", {
+          method: "POST",
+          token: env.ADMIN_TOKEN,
+          body: { schemaVersion: badVersion, slides: [], qrCards: [] },
+        }),
+        env
+      )
+    );
+    assert.equal(badRes.status, 400);
+    const badJson = await badRes.json();
+    assert.equal(badJson.code, "bad_schema_version");
+  }
+});
+
 test("wrangler.toml defines [vars] LEGACY_TOKENS as string without secrets or long hex tokens", () => {
   const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const rawToml = readFileSync(resolve(rootDir, "wrangler.toml"), "utf8");

@@ -544,8 +544,65 @@
     return { open, close, allDay: open === 0 && close === 1440 };
   }
 
-  const schedule = DAYS.map((day) => parseDay((C.hours || {})[day]));
-  const hasSchedule = schedule.some(Boolean);
+  const ALLOWED_CONTENT_KEYS = [
+    "hours",
+    "zones",
+    "packages",
+    "liveStream",
+    "booking",
+    "games",
+    "highlights",
+    "reviews",
+    "faq",
+    "socials",
+    "links",
+    "promoBar",
+  ];
+  const CONTENT_DEFAULT_URL = "content.default.json";
+  const CONTENT_API_URL = "/api/site-content";
+  const CONTENT_API_TIMEOUT_MS = 1500;
+
+  let schedule = [];
+  let hasSchedule = false;
+  let hoursExceptions = [];
+  let exceptionByDate = new Map();
+
+  function rebuildSchedule() {
+    const hours = C.hours || {};
+    schedule = DAYS.map((day) => parseDay(hours[day]));
+    hoursExceptions = Array.isArray(hours.exceptions)
+      ? hours.exceptions
+          .filter(
+            (e) =>
+              e &&
+              typeof e.date === "string" &&
+              /^\d{4}-\d{2}-\d{2}$/.test(e.date.trim()) &&
+              typeof e.hours === "string"
+          )
+          .map((e) => ({ date: e.date.trim(), hours: e.hours.trim(), parsed: parseDay(e.hours), note: e.note }))
+      : [];
+    exceptionByDate = new Map(hoursExceptions.map((e) => [e.date, e]));
+    hasSchedule = schedule.some(Boolean) || hoursExceptions.length > 0;
+  }
+
+  function clubDateKey(offsetDays = 0) {
+    const target = new Date(Date.now() + offsetDays * 86400000);
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: site.timeZone || undefined,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(target);
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      const d = parts.find((p) => p.type === "day")?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {
+      /* запасний варіант за локальним часом */
+    }
+    return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+  }
 
   // Поточний день (0 = понеділок) і хвилини — за часом клубу, а не відвідувача
   function clubNow() {
@@ -568,10 +625,12 @@
 
   function getStatus() {
     const { day, min } = clubNow();
-    const today = schedule[day];
-    const yesterday = schedule[(day + 6) % 7];
+    const todayEx = exceptionByDate.get(clubDateKey(0));
+    const yesterdayEx = exceptionByDate.get(clubDateKey(-1));
+    const today = todayEx ? todayEx.parsed : schedule[day];
+    const yesterday = yesterdayEx ? yesterdayEx.parsed : schedule[(day + 6) % 7];
 
-    if (schedule.every((d) => d && d.allDay)) return { open: true, text: ui("status.always") };
+    if (schedule.every((d) => d && d.allDay) && !hoursExceptions.length) return { open: true, text: ui("status.always") };
     // нічна зміна, що почалась учора
     if (yesterday && !yesterday.allDay && yesterday.close <= yesterday.open && min < yesterday.close) {
       return { open: true, text: ui("status.until", { time: fmt(yesterday.close) }) };
@@ -584,7 +643,8 @@
     }
     for (let i = 1; i <= 7; i++) {
       const index = (day + i) % 7;
-      const next = schedule[index];
+      const futureEx = exceptionByDate.get(clubDateKey(i));
+      const next = futureEx ? futureEx.parsed : schedule[index];
       if (!next) continue;
       const time = fmt(next.open);
       return { open: false, text: i === 1 ? ui("status.opensTomorrow", { time }) : ui("status.opensOn", { day: uiList("daysOn")[index] || DAYS_EN[index], time }) };
@@ -612,11 +672,54 @@
       ${body}
     </section>`;
 
+  function parseTimeMs(val) {
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      return val > 1e11 ? val : val * 1000;
+    }
+    if (typeof val === "string" && val.trim()) {
+      const ms = Date.parse(val);
+      return Number.isNaN(ms) ? null : ms;
+    }
+    return null;
+  }
+
+  function isPromoBarActive() {
+    const p = C.promoBar || {};
+    if (p.enabled !== true || !t(p.text)) return false;
+    const now = Date.now();
+    const startMs = parseTimeMs(p.startAt);
+    const endMs = parseTimeMs(p.endAt);
+    if (startMs !== null && now < startMs) return false;
+    if (endMs !== null && now > endMs) return false;
+    return true;
+  }
+
+  function promoBarHtml() {
+    if (!isPromoBarActive()) return "";
+    const p = C.promoBar || {};
+    const text = t(p.text);
+    const safeUrl = p.url ? safeHref(p.url) : "";
+    if (safeUrl && safeUrl !== "#") {
+      return `
+        <a class="promo-bar rise" href="${esc(safeHref(p.url))}"${targetAttrs(safeUrl)} data-track="link" data-id="promo_bar" data-label="${esc(tDef(p.text))}">
+          <span class="promo-bar__dot" aria-hidden="true"></span>
+          <span class="promo-bar__text">${esc(text)}</span>
+          ${icon("arrow-up-right", "promo-bar__arrow")}
+        </a>`;
+    }
+    return `
+      <div class="promo-bar promo-bar--static rise">
+        <span class="promo-bar__dot" aria-hidden="true"></span>
+        <span class="promo-bar__text">${esc(text)}</span>
+      </div>`;
+  }
+
   function heroHtml() {
     const socials = (C.socials || []).filter((s) => s.url && NETWORKS[s.network]);
     const tagline = t(site.tagline);
     const rightCol = liveHtml() + ctaHtml() + kitHtml();
     return `
+      ${promoBarHtml()}
       <div class="hero-grid rise">
         <div class="hero__intro">
           <div class="hero__identity">
@@ -692,10 +795,18 @@
       </div>`;
   }
 
-  // Червона кнопка трансляції — лише коли liveStream.active === true і вказано посилання
-  function liveHtml() {
+  // Червона кнопка трансляції — лише коли liveStream.active === true, є посилання й не минув autoOffAt
+  function isLiveActive() {
     const live = C.liveStream || {};
-    if (live.active !== true || !live.url) return "";
+    if (live.active !== true || !live.url) return false;
+    const offMs = parseTimeMs(live.autoOffAt);
+    if (offMs !== null && Date.now() >= offMs) return false;
+    return true;
+  }
+
+  function liveHtml() {
+    if (!isLiveActive()) return "";
+    const live = C.liveStream || {};
     const subtitle = t(live.subtitle);
     return `
       <a class="live rise" href="${esc(safeHref(live.url))}"${targetAttrs(live.url)} data-track="live" data-id="live_stream" data-label="${esc(tDef(live.text))}">
@@ -988,21 +1099,43 @@
   function locationHtml() {
     if (!hasSchedule && !contacts.address) return "";
     const today = clubNow().day;
+    const todayKey = clubDateKey(0);
+    const todayEx = exceptionByDate.get(todayKey);
     const days = uiList("days");
+
+    const upcomingEx = hoursExceptions
+      .filter((e) => e.date >= todayKey)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(0, 5);
 
     const hours = hasSchedule
       ? `
         <div class="status-row" data-status hidden><span class="status__dot"></span><span data-status-text></span></div>
         <ul class="hours">${schedule
-          .map(
-            (d, i) => `
+          .map((d, i) => {
+            const effective = i === today && todayEx ? todayEx.parsed : d;
+            const note = i === today && todayEx ? t(todayEx.note) : "";
+            return `
           <li${i === today ? ' class="is-today"' : ""}>
             <span>${esc(days[i] || DAYS_EN[i])}${i === today ? `<span class="hours__tag">${esc(ui("hours.today"))}</span>` : ""}</span>
-            <span class="hours__time">${esc(dayText(d))}</span>
-          </li>`
-          )
+            <span class="hours__time">${esc(dayText(effective))}${note ? ` <small class="hours__note">(${esc(note)})</small>` : ""}</span>
+          </li>`;
+          })
           .join("")}
-        </ul>`
+        </ul>${
+          upcomingEx.length
+            ? `<ul class="hours hours--exceptions">${upcomingEx
+                .map((ex) => {
+                  const note = t(ex.note);
+                  return `
+              <li class="hours__exception">
+                <span>${esc(ex.date)}${note ? ` · ${esc(note)}` : ""}</span>
+                <span class="hours__time">${esc(dayText(ex.parsed))}</span>
+              </li>`;
+                })
+                .join("")}</ul>`
+            : ""
+        }`
       : "";
 
     const copyLabel = ui("location.copyAddress");
@@ -2460,23 +2593,120 @@
     if (theme.accent2) rootStyle.setProperty("--accent-2", theme.accent2);
   }
 
+  function mergeContentValue(base, patch) {
+    if (Array.isArray(patch)) return patch;
+    if (isDict(patch)) {
+      const out = isDict(base) ? { ...base } : {};
+      for (const [key, val] of Object.entries(patch)) {
+        if (val !== undefined) out[key] = mergeContentValue(out[key], val);
+      }
+      return out;
+    }
+    return patch;
+  }
+
+  function applyContentOverlay(source) {
+    if (!isDict(source)) return false;
+    let applied = false;
+    for (const key of ALLOWED_CONTENT_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(source, key) || source[key] === undefined) continue;
+      C[key] = Array.isArray(source[key]) ? source[key] : mergeContentValue(C[key], source[key]);
+      applied = true;
+    }
+    return applied;
+  }
+
+  async function fetchJsonWithTimeout(url, timeoutMs, cacheMode) {
+    if (typeof fetch !== "function") return null;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    let timer = 0;
+    const timeoutPromise =
+      timeoutMs > 0
+        ? new Promise((resolve) => {
+            timer = setTimeout(() => {
+              try {
+                controller?.abort();
+              } catch {
+                /* ignore abort error */
+              }
+              resolve(null);
+            }, timeoutMs);
+          })
+        : null;
+    const fetchPromise = (async () => {
+      try {
+        const res = await fetch(url, {
+          cache: cacheMode,
+          headers: { Accept: "application/json" },
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!res || !res.ok || typeof res.json !== "function") return null;
+        const data = await res.json();
+        return isDict(data) ? data : null;
+      } catch {
+        return null;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    })();
+    return timeoutPromise ? Promise.race([fetchPromise, timeoutPromise]) : fetchPromise;
+  }
+
+  let hasRenderedContent = ALLOWED_CONTENT_KEYS.some((key) => C[key] !== undefined);
+  let lastLiveActive = false;
+  let lastPromoActive = false;
+
+  function renderFullPage(animate) {
+    if (!animate) document.documentElement.classList.add("no-anim");
+    applyLanguage();
+    lastLiveActive = isLiveActive();
+    lastPromoActive = isPromoBarActive();
+  }
+
+  async function loadSiteContent() {
+    const [defContent, remoteContent] = await Promise.all([
+      fetchJsonWithTimeout(CONTENT_DEFAULT_URL, 3000, "no-cache"),
+      fetchJsonWithTimeout(CONTENT_API_URL, CONTENT_API_TIMEOUT_MS, "no-store"),
+    ]);
+
+    let changed = false;
+    if (defContent && applyContentOverlay(defContent)) changed = true;
+    if (remoteContent) {
+      const payload = isDict(remoteContent.content) ? remoteContent.content : remoteContent;
+      if (applyContentOverlay(payload)) changed = true;
+    }
+    if (!changed) return false;
+
+    rebuildSchedule();
+    const shouldAnimate = !hasRenderedContent;
+    hasRenderedContent = true;
+    renderFullPage(shouldAnimate);
+    return true;
+  }
+
+  rebuildSchedule();
   initAnalytics();
   applyTheme();
   initLangSwitch();
   initNav();
   initShare();
-  applyLanguage();
+  renderFullPage(true);
   initConsent();
+  void loadSiteContent();
   // Сторінка не чекає на Google: спершу показується галерея з config.js, а коли таблиця
   // завантажиться — сторінка перемальовується з фото з таблиці (без повторної анімації)
   fetchGalleryData().then((updated) => {
     if (!updated) return;
-    document.documentElement.classList.add("no-anim");
-    applyLanguage();
+    renderFullPage(false);
   });
   initAvailability();
   registerServiceWorker();
-  setInterval(renderStatus, 60 * 1000); // статус «Otwarte / Zamknięte» оновлюється щохвилини
+  setInterval(() => {
+    renderStatus();
+    if (lastLiveActive !== isLiveActive() || lastPromoActive !== isPromoBarActive()) {
+      renderFullPage(false);
+    }
+  }, 60 * 1000); // статус «Otwarte / Zamknięte» оновлюється щохвилини
 
   document.addEventListener("click", onTrackedClick);
   document.addEventListener("auxclick", onTrackedClick);
