@@ -735,6 +735,181 @@ test("TV-02: /api/tv-config omits localServer* and drops lan-scoped and WIFI: QR
   );
 });
 
+// Shared Wi-Fi detection table: [input, contains a Wi-Fi payload].
+// Keep IDENTICAL with Vade Launcher (packages/protocol/test/tv.test.ts) so the two sanitizers cannot silently drift.
+const WIFI_DETECTION_CASES = [
+  ['WIFI:T:WPA;S:a;P:b;;', true],
+  ['wifi:T:WPA;S:a;P:b;;', true],
+  ['  WIFI:T:WPA;S:a;P:b;;', true],
+  ['\u200BWIFI:T:WPA;S:a;P:b;;', true],
+  ['\uFEFFWIFI:T:WPA;S:a;P:b;;', true],
+  ['WI\u200BFI:T:WPA;S:a;P:b;;', true],
+  ['W\u0000IFI:T:WPA;S:a;P:b;;', true],
+  ['WiFi\u00A0:T:WPA;S:a;P:b;;', true],
+  ['\tWIFI:T:nopass;S:Guest;;', true],
+  ['Scan me: WIFI:T:WPA;S:a;P:b;;', true],
+  ['https://x/?q=WIFI:abc', true],
+  ['https://example.com', false],
+  ['', false],
+  ['WIFI', false],
+  ['WIFI;T:WPA;S:a;P:b;;', false],
+  ['Wi-Fi: ask the admin', false],
+];
+
+const TV_PNG = "data:image/png;base64,iVBORw0KGgo=";
+
+function postTvConfig(env, body) {
+  return tvConfigFn.onRequestPost(
+    makeCtx(req("https://vade.club/api/tv-config", { method: "POST", token: env.ADMIN_TOKEN, body }), env)
+  );
+}
+
+async function getTvConfigText(env) {
+  const res = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal(res.status, 200);
+  return res.text();
+}
+
+test("TV-02: shared Wi-Fi detection table drops the same cards as the launcher (sanitizeTvConfig and POST/GET)", async () => {
+  for (const [input, expected] of WIFI_DETECTION_CASES) {
+    const name = JSON.stringify(input);
+    const card = { id: "c", label: "Card", qrText: input, scope: "public" };
+    const direct = tvConfigFn.sanitizeTvConfig({ qrCards: [card] });
+    assert.equal(direct.qrCards.length, expected ? 0 : 1, `sanitizeTvConfig ${name}`);
+
+    const env = makeEnv();
+    const postRes = await postTvConfig(env, { slides: [], qrCards: [card] });
+    assert.equal(postRes.status, 200, `POST ${name}`);
+    const cfg = JSON.parse(await getTvConfigText(env));
+    assert.equal(cfg.qrCards.length, expected ? 0 : 1, `GET ${name}`);
+  }
+});
+
+test("TV-02: POST/GET strip WIFI: in labels and slide texts, case-insensitive lan scope, Wi-Fi-labelled uploads and disabled items", async () => {
+  const env = makeEnv();
+  const postRes = await postTvConfig(env, {
+    localServerEnabled: true,
+    localServerPort: 7425,
+    slides: [
+      { id: "s-off", enabled: false, imageDataUrl: TV_PNG, mode: "with_text", title: "Hidden slide" },
+      { id: "s-title", enabled: true, imageDataUrl: TV_PNG, mode: "with_text", title: "WIFI:T:WPA;S:VADE;P:SlideTitlePw;;", subtitle: "Welcome" },
+      { id: "s-sub", enabled: true, imageDataUrl: TV_PNG, mode: "with_text", title: "Tournament", subtitle: "join wifi:T:WPA;S:VADE;P:SlideSubPw;;" },
+    ],
+    qrCards: [
+      { id: "c-off", enabled: false, label: "Old promo", qrText: "https://vade.pl/old", scope: "public" },
+      { id: "c-label", label: "WIFI:S:VADE;P:LabelPw;;", qrText: "https://vade.pl", scope: "both" },
+      { id: "c-sub", label: "Internet", sublabel: "WIFI:T:WPA;S:VADE;P:SublabelPw;;", qrText: "https://vade.pl", scope: "public" },
+      { id: "c-upper-lan", label: "Door", qrText: "DOOR-UPPER", scope: "LAN" },
+      { id: "c-padded-lan", label: "Door", qrText: "DOOR-PADDED", scope: " lan " },
+      { id: "c-upload-wifi", label: "Wi-Fi", qrSource: "upload", qrImageDataUrl: TV_PNG },
+      { id: "c-upload-haslo", label: "Internet", sublabel: "Hasło", qrSource: "upload", qrImageDataUrl: TV_PNG },
+      { id: "c-ok", label: "Instagram", qrText: "https://instagram.com/vade", scope: " Public " },
+      // Явний вибір власника ('both') для не-Wi-Fi картки поважаємо, навіть якщо підпис схожий на Wi-Fi
+      { id: "c-upload-explicit", label: "Wi-Fi", qrSource: "upload", qrImageDataUrl: TV_PNG, scope: "BOTH" },
+    ],
+  });
+  assert.equal(postRes.status, 200);
+  const postJson = await postRes.json();
+  assert.equal(postJson.slides, 2);
+  assert.equal(postJson.qrCards, 2);
+
+  const rawText = await getTvConfigText(env);
+  assert.doesNotMatch(rawText, /WIFI:/i);
+  assert.doesNotMatch(rawText, /localServer/);
+  for (const secret of ["SlideTitlePw", "SlideSubPw", "LabelPw", "SublabelPw", "DOOR-UPPER", "DOOR-PADDED", "Hidden slide", "Old promo", "Hasło"]) {
+    assert.equal(rawText.includes(secret), false, secret);
+  }
+
+  const cfg = JSON.parse(rawText);
+  assert.deepEqual(
+    cfg.slides.map((s) => s.id),
+    ["s-title", "s-sub"]
+  );
+  assert.equal("title" in cfg.slides[0], false);
+  assert.equal(cfg.slides[0].subtitle, "Welcome");
+  assert.equal(cfg.slides[1].title, "Tournament");
+  assert.equal("subtitle" in cfg.slides[1], false);
+  assert.deepEqual(
+    cfg.qrCards.map((c) => ({ id: c.id, scope: c.scope })),
+    [
+      { id: "c-ok", scope: "public" },
+      { id: "c-upload-explicit", scope: "both" },
+    ]
+  );
+});
+
+test("TV-02: legacy D1 rows with Wi-Fi qrText that fails isSafeQrText (password with ://) are dropped on GET", async () => {
+  const env = makeEnv();
+  env.DB.setTvRaw(
+    JSON.stringify({
+      localServerEnabled: true,
+      localServerPort: 7425,
+      slides: [
+        { id: "legacy-slide-off", enabled: false, imageDataUrl: TV_PNG, title: "Old slide" },
+        { id: "legacy-slide", enabled: true, imageDataUrl: TV_PNG, mode: "with_text", title: "Free WIFI:T:WPA;S:VADE;P:LegacySlidePw;;" },
+      ],
+      qrCards: [
+        { id: "legacy-wifi", label: "Guests", qrText: "WIFI:T:WPA;S:VADE;P:pa://ss;;" },
+        { id: "legacy-wifi-pub", label: "Guests", qrText: "WIFI:T:WPA;S:VADE;P:pa://ss2;;", scope: "public" },
+        { id: "legacy-upload", label: "Wi-Fi", qrSource: "upload", qrImageDataUrl: TV_PNG },
+        { id: "legacy-off", enabled: false, label: "Old", qrText: "https://vade.pl/old" },
+        { id: "legacy-ok", label: "Telegram", qrText: "https://t.me/vade" },
+      ],
+    })
+  );
+
+  const rawText = await getTvConfigText(env);
+  assert.doesNotMatch(rawText, /WIFI:/i);
+  assert.doesNotMatch(rawText, /localServer/);
+  assert.equal(rawText.includes("pa://ss"), false);
+  assert.equal(rawText.includes("LegacySlidePw"), false);
+  const cfg = JSON.parse(rawText);
+  assert.deepEqual(
+    cfg.slides.map((s) => s.id),
+    ["legacy-slide"]
+  );
+  assert.equal("title" in cfg.slides[0], false);
+  assert.deepEqual(
+    cfg.qrCards.map((c) => ({ id: c.id, scope: c.scope })),
+    [{ id: "legacy-ok", scope: "both" }]
+  );
+});
+
+test("TV-02: POST from an old launcher with a Wi-Fi card whose password contains :// returns 200 and drops the card", async () => {
+  const env = makeEnv();
+  const postRes = await postTvConfig(env, {
+    localServerEnabled: true,
+    localServerPort: 7425,
+    slides: [],
+    qrCards: [
+      { id: "wifi-old", label: "WiFi", qrSource: "generate", qrText: "WIFI:T:WPA;S:VADE;P:http://pw;;" },
+      { id: "wifi-old-2", label: "Guests", qrSource: "generate", qrText: "WIFI:T:WPA;S:VADE;P:x://y;;" },
+      { id: "off-bad", enabled: false, label: "Old", qrText: "javascript:alert(1)" },
+      { id: "site", label: "Site", qrSource: "generate", qrText: "https://vade.pl" },
+    ],
+  });
+  assert.equal(postRes.status, 200);
+  assert.equal((await postRes.json()).qrCards, 1);
+
+  const rawText = await getTvConfigText(env);
+  assert.doesNotMatch(rawText, /WIFI:/i);
+  assert.equal(rawText.includes("://pw"), false);
+  assert.equal(rawText.includes("x://y"), false);
+  assert.equal(rawText.includes("javascript:"), false);
+  const cfg = JSON.parse(rawText);
+  assert.deepEqual(
+    cfg.qrCards.map((c) => c.id),
+    ["site"]
+  );
+
+  // Картки, що лишаються публічними, валідуються як і раніше
+  const stillValidated = await postTvConfig(env, {
+    slides: [],
+    qrCards: [{ id: "bad", label: "Bad", qrText: "javascript:alert(1)", scope: "public" }],
+  });
+  assert.equal(stillValidated.status, 400);
+});
+
 test("Edge cache stores public GET responses and invalidates on mutations via waitUntil", async () => {
   const store = new Map();
   const originalCaches = globalThis.caches;

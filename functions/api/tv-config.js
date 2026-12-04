@@ -88,13 +88,36 @@ function sanitizeQrText(v) {
   return v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
 }
 
+const WIFI_LABEL_RE = /wi-?fi|wlan|has[lł]o|пароль|password/i;
+
+// Правила синхронні з адмінкою (packages/protocol/src/tv.ts у Vade Launcher).
+// "WIFI:" будь-де в тексті, без урахування регістру, пробілів і невидимих символів = Wi-Fi з паролем.
 function isWifiQrText(v) {
-  return typeof v === "string" && /^WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
+  return typeof v === "string" && /WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
 }
 
-function normalizeScope(rawScope, qrText) {
-  if (rawScope === "lan" || rawScope === "public" || rawScope === "both") return rawScope;
-  return isWifiQrText(qrText) ? "lan" : "both";
+// Евристика лише для карток без коректного явного scope (напр. Wi-Fi QR, завантажений картинкою).
+function looksLikeWifiLabel(...texts) {
+  return texts.some((t) => typeof t === "string" && WIFI_LABEL_RE.test(t.replace(INVISIBLE_FORMAT_RE, "")));
+}
+
+function parseScope(raw) {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return s === "lan" || s === "public" || s === "both" ? s : null;
+}
+
+// Scope рахуємо з СИРИХ полів картки (до очищення qrText).
+function normalizeScope(item) {
+  const explicit = parseScope(item.scope);
+  if (explicit) return explicit;
+  return isWifiQrText(item.qrText) || looksLikeWifiLabel(item.label, item.sublabel) ? "lan" : "both";
+}
+
+// Картки, які ніколи не потрапляють на публічний сайт: вимкнені, 'lan', з Wi-Fi у qrText або "WIFI:" у підписах.
+function isDroppedCard(item) {
+  if (item.enabled === false) return true;
+  if (normalizeScope(item) === "lan") return true;
+  return isWifiQrText(item.qrText) || isWifiQrText(item.label) || isWifiQrText(item.sublabel);
 }
 
 function validateTvPayload(raw) {
@@ -106,6 +129,8 @@ function validateTvPayload(raw) {
   }
   for (const item of (Array.isArray(raw.qrCards) ? raw.qrCards : []).slice(0, 64)) {
     if (!item || typeof item !== "object") continue;
+    // Картки, які все одно буде відкинуто, не валідуємо: старий лаунчер із Wi-Fi-паролем на кшталт "a://b" не має отримати 400.
+    if (isDroppedCard(item)) continue;
     for (const field of [item.qrImageDataUrl, item.bgImageDataUrl]) {
       if (typeof field === "string" && field.trim() && !isSafeImageRef(field)) {
         return errorJson("bad_image", "Unsupported image format", 400);
@@ -155,10 +180,11 @@ export function sanitizeTvConfig(raw) {
   for (const item of Array.isArray(src.slides) ? src.slides : []) {
     if (slides.length >= 8) break;
     if (!item || typeof item !== "object") continue;
+    if (item.enabled === false) continue;
     const imageDataUrl = isSafeImageRef(item.imageDataUrl) ? item.imageDataUrl.trim() : "";
     const mode = item.mode === "with_text" ? "with_text" : "image_only";
-    const title = typeof item.title === "string" ? item.title.trim().slice(0, 120) : "";
-    const subtitle = typeof item.subtitle === "string" ? item.subtitle.trim().slice(0, 220) : "";
+    const title = typeof item.title === "string" && !isWifiQrText(item.title) ? item.title.trim().slice(0, 120) : "";
+    const subtitle = typeof item.subtitle === "string" && !isWifiQrText(item.subtitle) ? item.subtitle.trim().slice(0, 220) : "";
     const durationSec =
       item.durationSec != null && item.durationSec !== ""
         ? clampInt(item.durationSec, 5, 30, defaultSlideDurationSec)
@@ -179,12 +205,15 @@ export function sanitizeTvConfig(raw) {
   for (const item of Array.isArray(src.qrCards) ? src.qrCards : []) {
     if (qrCards.length >= 4) break;
     if (!item || typeof item !== "object") continue;
+    // Перевірка на сирих даних: інакше Wi-Fi-текст, який не пройшов isSafeQrText (напр. пароль із "://"),
+    // перетворився б на "" і картка лишилася б зі scope 'both'.
+    if (isDroppedCard(item)) continue;
     const label = typeof item.label === "string" ? item.label.trim().slice(0, 40) : "";
     const sublabel = typeof item.sublabel === "string" ? item.sublabel.trim().slice(0, 60) : "";
     const qrSource = item.qrSource === "upload" ? "upload" : "generate";
     const qrText = sanitizeQrText(item.qrText);
-    const scope = normalizeScope(item.scope, qrText);
-    if (scope === "lan" || isWifiQrText(qrText)) continue;
+    if (isWifiQrText(qrText)) continue;
+    const scope = normalizeScope(item);
     const qrImageDataUrl = isSafeImageRef(item.qrImageDataUrl) ? item.qrImageDataUrl.trim() : undefined;
     const bgType = item.bgType === "image" ? "image" : "color";
     const bgColorRaw = typeof item.bgColor === "string" ? item.bgColor.trim() : "";

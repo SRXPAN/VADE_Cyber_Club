@@ -217,6 +217,27 @@
     return SAFE_DATA_IMAGE_RE.test(trimmed) || SAFE_LOCAL_ASSET_RE.test(trimmed) ? trimmed : "";
   }
 
+  // Wi-Fi та картки "лише в залі" ніколи не показуємо на публічному екрані (ті самі правила, що в /api/tv-config).
+  // "WIFI:" будь-де в тексті, без урахування регістру, пробілів і невидимих символів.
+  const INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  const INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  const WIFI_LABEL_RE = /wi-?fi|wlan|has[lł]o|пароль|password/i;
+  const isWifiText = (v) => typeof v === "string" && /WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
+  const looksLikeWifiLabel = (...texts) =>
+    texts.some((v) => typeof v === "string" && WIFI_LABEL_RE.test(v.replace(INVISIBLE_FORMAT_RE, "")));
+
+  function qrCardScope(c) {
+    const s = typeof c.scope === "string" ? c.scope.trim().toLowerCase() : "";
+    if (s === "lan" || s === "public" || s === "both") return s;
+    return isWifiText(c.qrText) || looksLikeWifiLabel(c.label, c.sublabel) ? "lan" : "both";
+  }
+
+  function isPublicQrCard(c) {
+    if (!c || !c.enabled) return false;
+    if (qrCardScope(c) === "lan") return false;
+    return !isWifiText(c.qrText) && !isWifiText(c.label) && !isWifiText(c.sublabel);
+  }
+
   // Фон QR-карток приймає лише растрові PNG/JPEG/WebP data URI або локальні асети (без SVG)
   function safeCardBgSrc(src) {
     if (typeof src !== "string") return "";
@@ -264,12 +285,8 @@
       slideTimer = null;
     }
 
-    const isWifiText = (v) =>
-      typeof v === "string" && /^WIFI:/i.test(v.replace(/[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, ""));
     const slides = (Array.isArray(cfg?.slides) ? cfg.slides : []).filter((s) => s && s.enabled && safeImgSrc(s.imageDataUrl));
-    const cards = (Array.isArray(cfg?.qrCards) ? cfg.qrCards : [])
-      .filter((c) => c && c.enabled && (c.scope || "both") !== "lan" && !isWifiText(c.qrText))
-      .slice(0, 4);
+    const cards = (Array.isArray(cfg?.qrCards) ? cfg.qrCards : []).filter(isPublicQrCard).slice(0, 4);
 
     if (!slides.length && !cards.length) {
       rightEl.hidden = true;
