@@ -564,6 +564,22 @@ test("7. tv.js applies QR card styles via CSSOM without inline style= or SVG bac
                 bgColor: "#334455",
                 qrText: "https://vade.pl",
               },
+              {
+                id: "c4-lan",
+                enabled: true,
+                label: "Hall Door",
+                scope: "lan",
+                bgColor: "#111111",
+                qrText: "DOOR-777",
+              },
+              {
+                id: "c5-wifi",
+                enabled: true,
+                label: "WiFi",
+                scope: "public",
+                bgColor: "#111111",
+                qrText: "WIFI:T:WPA;S:VADE;P:Secret;;",
+              },
             ],
           }),
         });
