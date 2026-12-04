@@ -19,7 +19,6 @@ import { verifyAdminAuth } from "../_lib/auth.js";
 
 const CHUNK_SIZE = 65536;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
-const DEFAULT_PORT = 7425;
 // SVG виключено для запобігання XSS через активний XML/SVG-контент
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
 const SAFE_LOCAL_ASSET_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
@@ -56,8 +55,6 @@ export function defaultTvConfig() {
     updatedAt: 0,
     lang: "pl",
     defaultSlideDurationSec: 8,
-    localServerEnabled: true,
-    localServerPort: DEFAULT_PORT,
     slides: [],
     qrCards: [],
   };
@@ -70,12 +67,15 @@ function isSafeImageRef(v) {
   return SAFE_DATA_IMAGE_RE.test(s) || SAFE_LOCAL_ASSET_RE.test(s);
 }
 
+const INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 function isSafeQrText(v) {
   if (typeof v !== "string") return false;
-  const cleaned = v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 500);
+  const cleaned = v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
   if (!cleaned) return true;
   // Видаляємо будь-які пробільні й невидимі Unicode-символи, щоб заблокувати "\u00A0javascript:" або "java\tscript:"
-  const collapsed = v.replace(/[\s\u0000-\u0020\u007f\u200B-\u200D\uFEFF]/g, "");
+  const collapsed = v.replace(INVISIBLE_OR_SPACE_RE, "");
   if (UNSAFE_URI_SCHEME_RE.test(collapsed)) return false;
   if (/:\/\//.test(collapsed) && (!HTTP_URL_RE.test(collapsed) || !HTTP_URL_RE.test(cleaned))) {
     return false;
@@ -85,17 +85,26 @@ function isSafeQrText(v) {
 
 function sanitizeQrText(v) {
   if (typeof v !== "string" || !isSafeQrText(v)) return "";
-  return v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 500);
+  return v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
+}
+
+function isWifiQrText(v) {
+  return typeof v === "string" && /^WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
+}
+
+function normalizeScope(rawScope, qrText) {
+  if (rawScope === "lan" || rawScope === "public" || rawScope === "both") return rawScope;
+  return isWifiQrText(qrText) ? "lan" : "both";
 }
 
 function validateTvPayload(raw) {
-  for (const item of (Array.isArray(raw.slides) ? raw.slides : []).slice(0, 8)) {
+  for (const item of (Array.isArray(raw.slides) ? raw.slides : []).slice(0, 64)) {
     if (!item || typeof item !== "object") continue;
     if (typeof item.imageDataUrl === "string" && item.imageDataUrl.trim() && !isSafeImageRef(item.imageDataUrl)) {
       return errorJson("bad_image", "Unsupported image format", 400);
     }
   }
-  for (const item of (Array.isArray(raw.qrCards) ? raw.qrCards : []).slice(0, 4)) {
+  for (const item of (Array.isArray(raw.qrCards) ? raw.qrCards : []).slice(0, 64)) {
     if (!item || typeof item !== "object") continue;
     for (const field of [item.qrImageDataUrl, item.bgImageDataUrl]) {
       if (typeof field === "string" && field.trim() && !isSafeImageRef(field)) {
@@ -174,6 +183,8 @@ export function sanitizeTvConfig(raw) {
     const sublabel = typeof item.sublabel === "string" ? item.sublabel.trim().slice(0, 60) : "";
     const qrSource = item.qrSource === "upload" ? "upload" : "generate";
     const qrText = sanitizeQrText(item.qrText);
+    const scope = normalizeScope(item.scope, qrText);
+    if (scope === "lan" || isWifiQrText(qrText)) continue;
     const qrImageDataUrl = isSafeImageRef(item.qrImageDataUrl) ? item.qrImageDataUrl.trim() : undefined;
     const bgType = item.bgType === "image" ? "image" : "color";
     const bgColorRaw = typeof item.bgColor === "string" ? item.bgColor.trim() : "";
@@ -190,6 +201,7 @@ export function sanitizeTvConfig(raw) {
       bgType,
       bgColor,
       ...(bgImageDataUrl ? { bgImageDataUrl } : {}),
+      scope,
     });
   }
 
@@ -197,8 +209,6 @@ export function sanitizeTvConfig(raw) {
     updatedAt,
     lang: normalizeLang(src.lang),
     defaultSlideDurationSec,
-    localServerEnabled: typeof src.localServerEnabled === "boolean" ? src.localServerEnabled : true,
-    localServerPort: clampInt(src.localServerPort, 1024, 65535, DEFAULT_PORT),
     slides,
     qrCards,
   };

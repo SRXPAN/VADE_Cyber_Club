@@ -621,22 +621,118 @@ test("POST /api/tv-config rejects svg+xml, .svg, unsafe qrText schemes, invalid 
   assert.equal(getRes.headers.get("Cache-Control"), "public, max-age=15");
   const cfg = await getRes.json();
   assert.equal(cfg.slides[0].imageDataUrl, "data:image/png;base64,iVBORw0KGgo=");
+  assert.equal(cfg.qrCards.length, 2);
+  assert.deepEqual(
+    cfg.qrCards.map((c) => c.label),
+    ["Site", "Note"]
+  );
   assert.equal(cfg.qrCards[0].bgColor, "#112233");
-  assert.equal(cfg.qrCards[1].qrText, "WIFI:T:WPA;S:VADE;P:pass123;;");
-  assert.equal(cfg.qrCards[2].qrText, "Promo: VADE2026");
+  assert.equal(cfg.qrCards[0].scope, "both");
+  assert.equal(cfg.qrCards[1].qrText, "Promo: VADE2026");
+  assert.equal(cfg.qrCards[1].scope, "both");
 
   // Захист при читанні старих небезпечних даних із БД
   env.DB.setTvRaw(
     JSON.stringify({
+      localServerEnabled: true,
+      localServerPort: 7425,
       slides: [{ imageDataUrl: "data:image/svg+xml;base64,PHN2Zz4=" }],
-      qrCards: [{ qrText: "javascript:alert(1)", bgColor: "invalid" }],
+      qrCards: [
+        { qrText: "javascript:alert(1)", bgColor: "invalid" },
+        { label: "LegacyWiFi", qrText: "WIFI:T:WPA;S:VADE_5G;P:LegacySecret;;" },
+      ],
     })
   );
   const sanitizedGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
   const sanitizedCfg = await sanitizedGet.json();
+  assert.equal("localServerEnabled" in sanitizedCfg, false);
+  assert.equal("localServerPort" in sanitizedCfg, false);
   assert.equal(sanitizedCfg.slides[0].imageDataUrl, "");
+  assert.equal(sanitizedCfg.qrCards.length, 1);
   assert.equal(sanitizedCfg.qrCards[0].qrText, undefined);
   assert.equal(sanitizedCfg.qrCards[0].bgColor, "#161b26");
+  assert.equal(JSON.stringify(sanitizedCfg).includes("WIFI:"), false);
+  assert.equal(JSON.stringify(sanitizedCfg).includes("LegacySecret"), false);
+});
+
+test("TV-02: /api/tv-config omits localServer* and drops lan-scoped and WIFI: QR cards on both POST and GET", async () => {
+  const def = tvConfigFn.defaultTvConfig();
+  assert.equal("localServerEnabled" in def, false);
+  assert.equal("localServerPort" in def, false);
+
+  const env = makeEnv();
+  const emptyGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal(emptyGet.status, 200);
+  const emptyCfg = await emptyGet.json();
+  assert.equal("localServerEnabled" in emptyCfg, false);
+  assert.equal("localServerPort" in emptyCfg, false);
+
+  const postRes = await tvConfigFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/tv-config", {
+        method: "POST",
+        token: env.ADMIN_TOKEN,
+        body: {
+          localServerEnabled: true,
+          localServerPort: 7425,
+          slides: [],
+          qrCards: [
+            { id: "lan-1", label: "HallOnly", qrText: "DOOR-777", scope: "lan" },
+            { id: "wifi-pub", label: "WiFiForcedPub", qrText: "WIFI:T:WPA;S:VADE_LAN;P:SecretWifiPass;;", scope: "public" },
+            { id: "wifi-lower", label: "WiFiLower", qrText: "  \u0007wifi:T:nopass;S:Guest;;", scope: "both" },
+            { id: "wifi-zw", label: "WiFiZW", qrText: "\u200BW\u200BIFI:T:WPA;S:VADE_ZW;P:SecretZw;;", scope: "public" },
+            { id: "pub-1", label: "Instagram", qrText: "https://instagram.com/vade", scope: "public" },
+            { id: "both-1", label: "Telegram", qrText: "https://t.me/vade", scope: "both" },
+          ],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(postRes.status, 200);
+  const postJson = await postRes.json();
+  assert.equal(postJson.qrCards, 2);
+
+  // Картка #5 після пропущеної 'lan'-картки все одно проходить валідацію
+  const badFifthCard = await tvConfigFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/tv-config", {
+        method: "POST",
+        token: env.ADMIN_TOKEN,
+        body: {
+          slides: [],
+          qrCards: [
+            { id: "lan-1", label: "Hall", qrText: "DOOR", scope: "lan" },
+            { id: "p1", label: "P1", qrText: "https://vade.pl" },
+            { id: "p2", label: "P2", qrText: "https://vade.pl" },
+            { id: "p3", label: "P3", qrText: "https://vade.pl" },
+            { id: "p4-bad", label: "P4", qrText: "javascript:alert(1)", scope: "public" },
+          ],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(badFifthCard.status, 400);
+
+  const getRes = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal(getRes.status, 200);
+  const rawText = await getRes.text();
+  assert.equal(rawText.includes("WIFI:"), false);
+  assert.equal(rawText.includes("SecretWifiPass"), false);
+  assert.equal(rawText.includes("SecretZw"), false);
+  assert.equal(rawText.includes("DOOR-777"), false);
+  assert.equal(rawText.includes("localServerEnabled"), false);
+  assert.equal(rawText.includes("localServerPort"), false);
+
+  const getCfg = JSON.parse(rawText);
+  assert.deepEqual(
+    getCfg.qrCards.map((c) => ({ id: c.id, scope: c.scope })),
+    [
+      { id: "pub-1", scope: "public" },
+      { id: "both-1", scope: "both" },
+    ]
+  );
 });
 
 test("Edge cache stores public GET responses and invalidates on mutations via waitUntil", async () => {

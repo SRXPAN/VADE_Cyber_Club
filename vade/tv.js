@@ -260,8 +260,12 @@
       slideTimer = null;
     }
 
+    const isWifiText = (v) =>
+      typeof v === "string" && /^WIFI:/i.test(v.replace(/[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, ""));
     const slides = (Array.isArray(cfg?.slides) ? cfg.slides : []).filter((s) => s && s.enabled && safeImgSrc(s.imageDataUrl));
-    const cards = (Array.isArray(cfg?.qrCards) ? cfg.qrCards : []).filter((c) => c && c.enabled).slice(0, 4);
+    const cards = (Array.isArray(cfg?.qrCards) ? cfg.qrCards : [])
+      .filter((c) => c && c.enabled && (c.scope || "both") !== "lan" && !isWifiText(c.qrText))
+      .slice(0, 4);
 
     if (!slides.length && !cards.length) {
       rightEl.hidden = true;
@@ -377,7 +381,7 @@
       lang: cfg.lang,
       dur: cfg.defaultSlideDurationSec,
       slides: (cfg.slides || []).map((s) => `${s.id}:${s.enabled}:${s.mode}:${s.title}:${s.subtitle}:${s.durationSec}:${(s.imageDataUrl || "").length}`),
-      cards: (cfg.qrCards || []).map((c) => `${c.id}:${c.enabled}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${(c.qrImageDataUrl || "").length}:${(c.bgImageDataUrl || "").length}`),
+      cards: (cfg.qrCards || []).map((c) => `${c.id}:${c.enabled}:${c.scope || "both"}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${(c.qrImageDataUrl || "").length}:${(c.bgImageDataUrl || "").length}`),
     });
     if (sig === lastConfigSig) return;
     lastConfigSig = sig;
