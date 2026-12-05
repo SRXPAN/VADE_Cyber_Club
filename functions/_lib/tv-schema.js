@@ -1,6 +1,82 @@
 // AUTO-GENERATED from SRXPAN/Vade_launcher (packages/protocol). DO NOT EDIT MANUALLY.
 // Regenerate via: npm run schemas:generate -- <path-to-site-repo>
 
+// packages/protocol/src/media.ts
+var MEDIA_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+var MEDIA_MAX_VIDEO_BYTES = 30 * 1024 * 1024;
+var MEDIA_URL_RE = /^\/media\/([a-f0-9]{16,64}\.(?:webp|jpg|png|mp4|webm))$/i;
+var MEDIA_IMAGE_URL_RE = /^\/media\/([a-f0-9]{16,64}\.(?:webp|jpg|png))$/i;
+function isSafeMediaUrl(v) {
+  return typeof v === "string" && MEDIA_URL_RE.test(v.trim());
+}
+function isSafeMediaImageUrl(v) {
+  return typeof v === "string" && MEDIA_IMAGE_URL_RE.test(v.trim());
+}
+
+// packages/protocol/src/warsawTime.ts
+var WARSAW_TIMEZONE = "Europe/Warsaw";
+var CTRL_RE = /[\u0000-\u001f\u007f]/g;
+function zonedWallTimeToMs(y, m, d, hh, mm, ss, timeZone = WARSAW_TIMEZONE) {
+  const utcGuess = Date.UTC(y, m - 1, d, hh, mm, ss);
+  try {
+    const fmtParts = (ms) => {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23"
+      }).formatToParts(new Date(ms));
+      const get = (type) => Number(parts.find((p) => p.type === type)?.value);
+      return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+    };
+    const candidate = utcGuess - (fmtParts(utcGuess) - utcGuess);
+    return utcGuess - (fmtParts(candidate) - candidate);
+  } catch {
+    return utcGuess;
+  }
+}
+function sanitizeTimestamp(v) {
+  if (v === null || v === void 0 || v === "") return null;
+  if (typeof v === "number") {
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
+  }
+  if (typeof v === "string") {
+    const s = v.replace(CTRL_RE, "").trim().slice(0, 64);
+    if (!s) return null;
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+      const ms2 = Date.parse(s);
+      return Number.isNaN(ms2) ? null : new Date(ms2).toISOString();
+    }
+    const naive = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/);
+    if (naive) {
+      const y = Number(naive[1]);
+      const m = Number(naive[2]);
+      const d = Number(naive[3]);
+      const hh = Number(naive[4] ?? "0");
+      const mm = Number(naive[5] ?? "0");
+      const ss = Number(naive[6] ?? "0");
+      const msPart = Number((naive[7] ?? "0").padEnd(3, "0"));
+      const calCheck = new Date(Date.UTC(y, m - 1, d));
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && calCheck.getUTCFullYear() === y && calCheck.getUTCMonth() === m - 1 && calCheck.getUTCDate() === d && hh <= 23 && mm <= 59 && ss <= 59) {
+        return new Date(zonedWallTimeToMs(y, m, d, hh, mm, ss, WARSAW_TIMEZONE) + msPart).toISOString();
+      }
+      return null;
+    }
+    const ms = Date.parse(s);
+    if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+  }
+  return null;
+}
+function sanitizeTimestampIso(v) {
+  const ts = sanitizeTimestamp(v);
+  if (ts === null) return null;
+  return typeof ts === "number" ? new Date(ts).toISOString() : ts;
+}
+
 // packages/protocol/src/tv.ts
 var TV_SCHEMA_VERSION = 2;
 var SUPPORTED_TV_SCHEMA_VERSIONS = [1, 2];
@@ -36,7 +112,10 @@ function matchesSafeImageRef(v, dataRe, localRe) {
   return dataRe.test(trimmed) || localRe.test(trimmed);
 }
 function isSafePublicTvImageRef(v) {
-  return matchesSafeImageRef(v, SAFE_PUBLIC_DATA_IMAGE_RE, SAFE_PUBLIC_LOCAL_ASSET_RE);
+  return matchesSafeImageRef(v, SAFE_PUBLIC_DATA_IMAGE_RE, SAFE_PUBLIC_LOCAL_ASSET_RE) || isSafeMediaUrl(v);
+}
+function isSafePublicTvCardImageRef(v) {
+  return matchesSafeImageRef(v, SAFE_PUBLIC_DATA_IMAGE_RE, SAFE_PUBLIC_LOCAL_ASSET_RE) || isSafeMediaImageUrl(v);
 }
 function isSafeQrText(v) {
   if (typeof v !== "string") return false;
@@ -85,6 +164,8 @@ function sanitizeSlides(rawSlides, defaultSlideDurationSec, isValidImage) {
     const title = typeof s.title === "string" ? s.title.trim().slice(0, 120) : "";
     const subtitle = typeof s.subtitle === "string" ? s.subtitle.trim().slice(0, 220) : "";
     const durationSec = s.durationSec != null && s.durationSec !== "" ? clampInt(s.durationSec, TV_LIMITS.minDurationSec, TV_LIMITS.maxDurationSec, defaultSlideDurationSec) : void 0;
+    const startAt = sanitizeTimestampIso(s.startAt);
+    const endAt = sanitizeTimestampIso(s.endAt);
     slides.push({
       id: cleanUniqueId(s.id, slideIds, "slide"),
       enabled: s.enabled !== false,
@@ -92,7 +173,9 @@ function sanitizeSlides(rawSlides, defaultSlideDurationSec, isValidImage) {
       mode,
       ...title ? { title } : {},
       ...subtitle ? { subtitle } : {},
-      ...durationSec !== void 0 ? { durationSec } : {}
+      ...durationSec !== void 0 ? { durationSec } : {},
+      ...startAt !== null ? { startAt } : {},
+      ...endAt !== null ? { endAt } : {}
     });
   }
   return slides;
@@ -160,7 +243,7 @@ function validatePublicTvPayload(raw) {
     if (!item || typeof item !== "object") continue;
     const c = item;
     for (const field of [c.qrImageDataUrl, c.bgImageDataUrl]) {
-      if (typeof field === "string" && field.trim() && !isSafePublicTvImageRef(field)) {
+      if (typeof field === "string" && field.trim() && !isSafePublicTvCardImageRef(field)) {
         return { code: "bad_image", message: "Unsupported image format", status: 400 };
       }
     }
@@ -191,7 +274,7 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
   );
   const qrCards = sanitizeQrCards(
     Array.isArray(src.qrCards) ? src.qrCards : [],
-    { isValidImage: isSafePublicTvImageRef, publicOnly: true }
+    { isValidImage: isSafePublicTvCardImageRef, publicOnly: true }
   );
   return {
     schemaVersion: TV_SCHEMA_VERSION,

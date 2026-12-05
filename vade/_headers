@@ -13,14 +13,20 @@
 /api/*
   Cache-Control: no-store
 
+# Статичні файли медіатеки R2 кешуються назавжди (ім'я = префікс SHA-256)
+/media/*
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+  Cross-Origin-Resource-Policy: same-origin
+
 # Захисні заголовки для всіх сторінок і файлів.
 #
 # Content-Security-Policy — білий список: браузер завантажує скрипти, картинки, відео тощо ЛИШЕ з цих адрес.
 # Підставлений чужий скрипт або картинка з довільного сайту просто не запуститься.
 #   script-src   — свій сайт, Google Analytics 4 / GTM (gtag.js), Meta Pixel
 #   style-src    — свій сайт і Google Fonts (без 'unsafe-inline')
-#   img-src      — фото з Imgur, data:/blob: (QR-код), пікселі GA4 і Meta
-#   media-src    — відео з Imgur і з самого сайту
+#   img-src      — свій сайт (/media/* включно через 'self'), фото з Imgur, data:/blob: (QR-код), пікселі GA4 і Meta
+#   media-src    — відео зі свого сайту (/media/* через 'self') та Imgur
 #   connect-src  — Google Таблиця галереї (docs.google.com → *.googleusercontent.com), GA4, Meta
 #   frame-src    — вбудована карта Google Maps
 #   frame-ancestors 'none' — сайт не можна вбудувати в чужу сторінку (захист від clickjacking)

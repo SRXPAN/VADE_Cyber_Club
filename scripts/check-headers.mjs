@@ -124,6 +124,8 @@ export function validateHeaders(blocks) {
     if (!has("frame-ancestors", "'none'")) errors.push("CSP: frame-ancestors must be 'none'");
     if (!has("worker-src", "'self'")) errors.push("CSP: worker-src must include 'self'");
     if (!has("manifest-src", "'self'")) errors.push("CSP: manifest-src must include 'self'");
+    if (!has("img-src", "'self'")) errors.push("CSP: img-src must include 'self' (covers /media/*)");
+    if (!has("media-src", "'self'")) errors.push("CSP: media-src must include 'self' (covers /media/*)");
     if (!csp.has("upgrade-insecure-requests")) errors.push("CSP: upgrade-insecure-requests directive is required");
   }
 
@@ -132,6 +134,15 @@ export function validateHeaders(blocks) {
     errors.push("Missing '/api/*' path block");
   } else {
     requireHeader(apiBlock, "/api/*", "Cache-Control", (v) => /\bno-store\b/i.test(v), "must include no-store");
+  }
+
+  const mediaBlock = blocks["/media/*"];
+  if (!mediaBlock) {
+    errors.push("Missing '/media/*' path block");
+  } else {
+    requireHeader(mediaBlock, "/media/*", "Cache-Control", (v) => /\bimmutable\b/i.test(v) && /\bmax-age=\d+/i.test(v), "must include max-age and immutable");
+    requireHeader(mediaBlock, "/media/*", "X-Content-Type-Options", (v) => v.toLowerCase() === "nosniff", "must be nosniff");
+    requireHeader(mediaBlock, "/media/*", "Cross-Origin-Resource-Policy", (v) => v.toLowerCase() === "same-origin", "must be same-origin");
   }
 
   for (const path of ["/sw.js", "/config.js"]) {
