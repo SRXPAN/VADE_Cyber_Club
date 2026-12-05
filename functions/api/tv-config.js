@@ -20,6 +20,7 @@ import {
   TV_SCHEMA_VERSION,
   SUPPORTED_TV_SCHEMA_VERSIONS,
   TV_PUBLIC_MAX_BODY_BYTES,
+  DEFAULT_TV_SCENE_ID,
   defaultPublicTvConfig,
   validatePublicTvPayload,
   sanitizePublicTvConfig,
@@ -62,9 +63,19 @@ function withoutDroppedItems(src) {
   return out;
 }
 
+// Екрани на публічному сайті — лише {id, sceneId}: назви екранів (місця в клубі) не публікуються
+// ні в D1 (POST), ні в GET, навіть якщо згенерована схема ще їх пропускає.
+function publicScreens(screens) {
+  if (!Array.isArray(screens)) return [];
+  return screens
+    .filter((s) => s && typeof s === "object" && typeof s.id === "string")
+    .map((s) => ({ id: s.id, sceneId: typeof s.sceneId === "string" ? s.sceneId : DEFAULT_TV_SCENE_ID }));
+}
+
 // Публічний санітайзер: згенерована схема + відкидання на сирих полях (і для POST, і для старих рядків D1 на GET).
 export function sanitizeTvConfig(raw, fallbackUpdatedAt) {
-  return sanitizePublicTvConfig(withoutDroppedItems(raw), fallbackUpdatedAt);
+  const clean = sanitizePublicTvConfig(withoutDroppedItems(raw), fallbackUpdatedAt);
+  return { ...clean, screens: publicScreens(clean.screens) };
 }
 
 // Валідація POST: картки, які все одно буде відкинуто, не валідуються —
