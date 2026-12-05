@@ -16,6 +16,7 @@ import {
   runBackground,
 } from "../_lib/pcs.js";
 import { verifyAdminAuth } from "../_lib/auth.js";
+import { INVISIBLE_FORMAT_RE, INVISIBLE_OR_SPACE_RE, isWifiQrText, looksLikeWifiLabel } from "../_lib/wifi.js";
 
 const CHUNK_SIZE = 65536;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -67,9 +68,6 @@ function isSafeImageRef(v) {
   return SAFE_DATA_IMAGE_RE.test(s) || SAFE_LOCAL_ASSET_RE.test(s);
 }
 
-const INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-const INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-
 function isSafeQrText(v) {
   if (typeof v !== "string") return false;
   const cleaned = v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
@@ -88,18 +86,8 @@ function sanitizeQrText(v) {
   return v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
 }
 
-const WIFI_LABEL_RE = /wi-?fi|wlan|has[lł]o|пароль|password/i;
-
-// Правила синхронні з адмінкою (packages/protocol/src/tv.ts у Vade Launcher).
-// "WIFI:" будь-де в тексті, без урахування регістру, пробілів і невидимих символів = Wi-Fi з паролем.
-function isWifiQrText(v) {
-  return typeof v === "string" && /WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
-}
-
-// Евристика лише для карток без коректного явного scope (напр. Wi-Fi QR, завантажений картинкою).
-function looksLikeWifiLabel(...texts) {
-  return texts.some((t) => typeof t === "string" && WIFI_LABEL_RE.test(t.replace(INVISIBLE_FORMAT_RE, "")));
-}
+// isWifiQrText / looksLikeWifiLabel — спільні правила з ../_lib/wifi.js (синхронні з packages/protocol/src/tv.ts у Vade Launcher).
+// looksLikeWifiLabel тут — евристика лише для карток без коректного явного scope (напр. Wi-Fi QR, завантажений картинкою).
 
 function parseScope(raw) {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";

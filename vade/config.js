@@ -532,6 +532,11 @@ window.VADE_CONFIG = {
         entrance:   { pl: "Wejście",  en: "Entrance", uk: "Вхід",   ru: "Вход" },
         admin:      { pl: "Admin",    en: "Admin",    uk: "Адмін",  ru: "Админ" },
         wc:         { pl: "WC",       en: "WC",       uk: "WC",     ru: "WC" },
+        // Підписи орієнтирів на схемі з Vade Launcher (вихід, бар, зона відпочинку, консоль)
+        exit:       { pl: "Wyjście",  en: "Exit",     uk: "Вихід",  ru: "Выход" },
+        bar:        { pl: "Bar",      en: "Bar",      uk: "Бар",    ru: "Бар" },
+        lounge:     { pl: "Strefa relaksu", en: "Lounge", uk: "Зона відпочинку", ru: "Зона отдыха" },
+        console:    { pl: "Konsola",  en: "Console",  uk: "Консоль", ru: "Консоль" },
         regular:    { pl: "Regular",  en: "Regular",  uk: "Regular", ru: "Regular" },
         stream:     { pl: "Stream",   en: "Stream",   uk: "Stream",  ru: "Stream" },
         pcLabel:    { pl: "PC #{n}",  en: "PC #{n}",  uk: "ПК #{n}", ru: "ПК #{n}" },

@@ -38,6 +38,10 @@ const TEST_FIXTURE_ALLOWLIST = new Set([
   "booking-admin-secret-789",
   "agent-secret-token-000",
   "master-hmac-secret",
+  // Історичні тестові фікстури tests/map-layout.test.mjs (коміт задачі 03; зараз TEST-*-token)
+  "vade-tok",
+  "admin-tok",
+  "agent-tok",
 ]);
 
 function isPlaceholder(val, source = "") {

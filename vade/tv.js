@@ -103,6 +103,10 @@
       entrance: ui("availability.map.entrance"),
       admin: ui("availability.map.admin"),
       wc: ui("availability.map.wc"),
+      exit: ui("availability.map.exit"),
+      bar: ui("availability.map.bar"),
+      lounge: ui("availability.map.lounge"),
+      console: ui("availability.map.console"),
       regular: ui("availability.map.regular"),
       stream: ui("availability.map.stream"),
       mapAria: ui("availability.map.label"),
@@ -175,8 +179,10 @@
       .join("");
   }
 
+  // Карту не малюємо, доки не відома схема з /api/map-layout (максимум 1,5 с), — без "стрибка" із запасної схеми
+  let mapLayoutSettled = false;
   function renderMap(data) {
-    if (!mapEl) return;
+    if (!mapEl || !mapLayoutSettled) return;
     const byNum = data ? M.indexPcs(data.pcs) : new Map();
     mapEl.innerHTML = M.renderSvg(byNum, {
       interactive: false,
@@ -203,6 +209,13 @@
   if (typeof M.onLayoutChange === "function") {
     M.onLayoutChange(() => renderMap(lastData));
   }
+
+  (typeof M.whenLayoutReady === "function" ? M.whenLayoutReady(1500) : Promise.resolve())
+    .catch(() => {})
+    .then(() => {
+      mapLayoutSettled = true;
+      renderMap(lastData);
+    });
 
   // ---------- Права панель: промо-банери 16:9 + ряд QR-карток ----------
   let lastConfigSig = "";

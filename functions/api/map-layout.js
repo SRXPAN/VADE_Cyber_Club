@@ -13,6 +13,7 @@ import {
   runBackground,
 } from "../_lib/pcs.js";
 import { verifyAdminAuth } from "../_lib/auth.js";
+import { stripInvisible, looksLikeWifiOrPassword } from "../_lib/wifi.js";
 
 export const MAX_BODY_BYTES = 256 * 1024;
 
@@ -22,6 +23,7 @@ export const MAP_LIMITS = {
   minRows: 4,
   maxRows: 64,
   maxPcs: 500,
+  maxPcId: 99999,
   maxWalls: 2000,
   maxLandmarks: 200,
   maxLabels: 200,
@@ -38,9 +40,9 @@ const LANDMARK_KINDS = new Set([
   "bar",
   "sofa",
   "console",
-  "server",
   "extinguisher",
 ]);
+// 'server' (серверна/стійка) навмисно не публікується: розташування інфраструктури не для публічного сайту.
 const ROTATIONS = new Set([0, 90, 180, 270]);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -63,19 +65,16 @@ const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 const half = (v) => Math.round(v * 2) / 2;
 
-function cleanId(v, used, prefix) {
-  let id = typeof v === "string" ? v.trim().slice(0, 40) : "";
-  if (!id || used.has(id)) {
-    let n = used.size + 1;
-    while (used.has(`${prefix}-${n}`)) n++;
-    id = `${prefix}-${n}`;
-  }
-  used.add(id);
-  return id;
+// Публічний текст: без керівних, нульової ширини та bidi-символів, обрізаний, ≤ 40 символів.
+function cleanText(v, max) {
+  return typeof v === "string" ? stripInvisible(v).trim().slice(0, max) : "";
 }
 
 /**
- * Валідує та нормалізує MapLayout v1 на сервері.
+ * Валідує та нормалізує MapLayout v1 на сервері (і під час POST, і повторно під час GET).
+ * Публічний вихід містить лише геометрію та номери столів: без id у стінах/орієнтирах/підписах/зонах,
+ * без IP/MAC/імен ПК, без орієнтира 'server' і без підписів, схожих на Wi-Fi/пароль.
+ * Правила синхронні з packages/protocol у Vade Launcher (спільна фікстура PARITY_MAP у тестах).
  * Повертає null, якщо вхідні дані не є об'єктом або мають непідтримувану версію схеми.
  */
 export function sanitizeMapLayout(input) {
@@ -94,7 +93,7 @@ export function sanitizeMapLayout(input) {
     const id = num(p.id);
     const x = num(p.x);
     const y = num(p.y);
-    if (id === null || x === null || y === null || !Number.isInteger(id) || id <= 0 || pcIds.has(id)) continue;
+    if (id === null || x === null || y === null || !Number.isInteger(id) || id < 1 || id > MAP_LIMITS.maxPcId || pcIds.has(id)) continue;
     const cx = Math.round(clamp(x, 0, cols - 1));
     const cy = Math.round(clamp(y, 0, rows - 1));
     const cellKey = `${cx},${cy}`;
@@ -121,7 +120,6 @@ export function sanitizeMapLayout(input) {
     if (walls.length >= MAP_LIMITS.maxWalls) break;
   }
 
-  const landmarkIds = new Set();
   const landmarks = [];
   for (const m of arr(input.landmarks)) {
     const kind = typeof m.kind === "string" ? m.kind : "";
@@ -130,7 +128,6 @@ export function sanitizeMapLayout(input) {
     if (!LANDMARK_KINDS.has(kind) || x === null || y === null) continue;
     const rot = ROTATIONS.has(m.rot) ? m.rot : 0;
     landmarks.push({
-      id: cleanId(m.id, landmarkIds, kind),
       kind,
       x: half(clamp(x, 0.5, cols - 0.5)),
       y: half(clamp(y, 0.5, rows - 0.5)),
@@ -139,27 +136,25 @@ export function sanitizeMapLayout(input) {
     if (landmarks.length >= MAP_LIMITS.maxLandmarks) break;
   }
 
-  const labelIds = new Set();
   const labels = [];
   for (const l of arr(input.labels)) {
-    const text = typeof l.text === "string" ? l.text.trim().slice(0, MAP_LIMITS.maxLabelLength) : "";
+    // Підпис, у тексті чи зоні якого схоже на Wi-Fi/пароль, відкидаємо повністю (перевірка на сирих рядках).
+    if (looksLikeWifiOrPassword(l.text) || looksLikeWifiOrPassword(l.zone)) continue;
+    const text = cleanText(l.text, MAP_LIMITS.maxLabelLength);
     const x = num(l.x);
     const y = num(l.y);
     if (!text || x === null || y === null) continue;
     const item = {
-      id: cleanId(l.id, labelIds, "label"),
       text,
       x: half(clamp(x, 0, cols)),
       y: half(clamp(y, 0, rows)),
     };
-    if (typeof l.zone === "string" && l.zone.trim()) {
-      item.zone = l.zone.trim().slice(0, MAP_LIMITS.maxZoneNameLength);
-    }
+    const zone = cleanText(l.zone, MAP_LIMITS.maxZoneNameLength);
+    if (zone) item.zone = zone;
     labels.push(item);
     if (labels.length >= MAP_LIMITS.maxLabels) break;
   }
 
-  const zoneIds = new Set();
   const zones = [];
   for (const z of arr(input.zones)) {
     const x = num(z.x);
@@ -171,9 +166,10 @@ export function sanitizeMapLayout(input) {
     const zy = Math.round(clamp(y, 0, rows - 1));
     const zw = Math.round(clamp(w, 1, cols - zx));
     const zh = Math.round(clamp(h, 1, rows - zy));
-    const name = typeof z.name === "string" && z.name.trim() ? z.name.trim().slice(0, MAP_LIMITS.maxZoneNameLength) : "Зона";
+    // Назва, схожа на Wi-Fi/пароль, стає порожньою (рамка зони лишається); порожню назву сайт не підписує.
+    const name = looksLikeWifiOrPassword(z.name) ? "" : cleanText(z.name, MAP_LIMITS.maxZoneNameLength);
     const color = typeof z.color === "string" && HEX_COLOR_RE.test(z.color.trim()) ? z.color.trim().toLowerCase() : "#4f8cff";
-    zones.push({ id: cleanId(z.id, zoneIds, "zone"), name, x: zx, y: zy, w: zw, h: zh, color });
+    zones.push({ name, x: zx, y: zy, w: zw, h: zh, color });
     if (zones.length >= MAP_LIMITS.maxZones) break;
   }
 
@@ -196,8 +192,9 @@ export async function onRequestGet(ctx) {
     return dbUnavailable();
   }
 
+  // Форма відповіді завжди однакова: { ok: true, updatedAt: <число, 0 якщо немає>, layout: <MapLayout> | null }.
   if (!row || !row.json) {
-    const response = json({ ok: true, layout: null, updatedAt: 0 }, 200, { "Cache-Control": "public, max-age=60" });
+    const response = json({ ok: true, updatedAt: 0, layout: null }, 200, { "Cache-Control": "public, max-age=60" });
     runBackground(ctx, putEdgeCache(request, "/api/map-layout", response.clone()));
     return response;
   }
@@ -206,14 +203,14 @@ export async function onRequestGet(ctx) {
     const parsed = JSON.parse(row.json);
     const clean = sanitizeMapLayout(parsed);
     if (!clean) {
-      return json({ ok: true, layout: null, updatedAt: 0 }, 200, { "Cache-Control": "no-store" });
+      return json({ ok: true, updatedAt: 0, layout: null }, 200, { "Cache-Control": "no-store" });
     }
     const updatedAt = Number(row.updated_at) || 0;
-    const response = json({ ...clean, updatedAt }, 200, { "Cache-Control": "public, max-age=60" });
+    const response = json({ ok: true, updatedAt, layout: clean }, 200, { "Cache-Control": "public, max-age=60" });
     runBackground(ctx, putEdgeCache(request, "/api/map-layout", response.clone()));
     return response;
   } catch {
-    return json({ ok: true, layout: null, updatedAt: 0 }, 200, { "Cache-Control": "no-store" });
+    return json({ ok: true, updatedAt: 0, layout: null }, 200, { "Cache-Control": "no-store" });
   }
 }
 
@@ -253,6 +250,7 @@ export async function onRequestPost(ctx) {
     return dbUnavailable();
   }
 
+  // Прийнятий компроміс: GET в іншій точці присутності може ще до 60 с (max-age) віддавати попередню схему з edge-кешу.
   runBackground(ctx, invalidateEdgeCache(request, ["/api/map-layout"]));
   return json(
     {
