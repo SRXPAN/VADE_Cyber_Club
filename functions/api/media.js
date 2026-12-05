@@ -1,4 +1,5 @@
-// GET    /api/media — список файлів у R2 медіатеці (Bearer <VADE_TOKEN або ADMIN_TOKEN>).
+// GET    /api/media — список файлів у R2 медіатеці (Bearer <VADE_TOKEN або ADMIN_TOKEN>), до 1000 за раз;
+//                     { items, truncated, cursor } — наступна сторінка через ?cursor=<cursor>.
 // POST   /api/media — завантаження сирим тілом (не multipart) WebP/JPEG/PNG (до 2 МБ) або MP4/WebM (до 30 МБ) з перевіркою сигнатури й дедуплікацією за SHA-256.
 // DELETE /api/media — видалення файлу (?key= або JSON { key }).
 
@@ -20,15 +21,30 @@ import {
   readMediaUploadBytes,
 } from "../_lib/media.js";
 
+const MEDIA_LIST_PAGE = 1000;
+const MAX_CURSOR_LENGTH = 1024;
+// Курсор R2 — непрозорий рядок; пропускаємо лише друковані ASCII без пробілів.
+const CURSOR_RE = /^[\x21-\x7e]+$/;
+
 export async function onRequestGet(ctx) {
   const { request, env } = ctx;
   const auth = await verifyAdminAuth(request, env);
   if (!auth.ok) return authErrorResponse(auth);
   if (!env.MEDIA) return r2Unavailable();
 
+  // Посторінково: R2 віддає до 1000 об'єктів; далі — ?cursor= з попередньої відповіді.
+  const rawCursor = new URL(request.url).searchParams.get("cursor");
+  let cursor;
+  if (rawCursor !== null && rawCursor !== "") {
+    if (rawCursor.length > MAX_CURSOR_LENGTH || !CURSOR_RE.test(rawCursor)) {
+      return errorJson("bad_cursor", "Invalid cursor", 400);
+    }
+    cursor = rawCursor;
+  }
+
   let listed;
   try {
-    listed = await env.MEDIA.list({ limit: 1000 });
+    listed = await env.MEDIA.list(cursor ? { limit: MEDIA_LIST_PAGE, cursor } : { limit: MEDIA_LIST_PAGE });
   } catch {
     return r2Unavailable();
   }
@@ -38,7 +54,12 @@ export async function onRequestGet(ctx) {
     .map((obj) => formatR2Item(obj, obj.key))
     .sort((a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt));
 
-  return json({ ok: true, items }, 200, { "Cache-Control": "no-store" });
+  const truncated = listed?.truncated === true && typeof listed?.cursor === "string" && listed.cursor !== "";
+  return json(
+    { ok: true, items, truncated, cursor: truncated ? listed.cursor : null },
+    200,
+    { "Cache-Control": "no-store" }
+  );
 }
 
 export async function onRequestPost(ctx) {

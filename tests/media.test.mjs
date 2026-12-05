@@ -399,3 +399,66 @@ test("R2 POST /api/media applies the per-type limit while streaming: oversize im
   assert.equal(vidJson.item.kind, "video");
   assert.equal(vidJson.item.size, 3 * 1024 * 1024);
 });
+
+// R2-подібний бакет лише для list(): курсор = зсув, сторінка = limit.
+function createPagedListBucket(total) {
+  const objects = Array.from({ length: total }, (_, i) => ({
+    key: `${i.toString(16).padStart(24, "0")}.webp`,
+    size: 100 + i,
+    uploaded: new Date(Date.UTC(2026, 11, 1) + i * 1000),
+    httpMetadata: { contentType: "image/webp" },
+  }));
+  const calls = [];
+  return {
+    calls,
+    async list({ limit = 1000, cursor } = {}) {
+      calls.push({ limit, cursor });
+      const start = cursor ? Number(cursor.replace(/^c-/, "")) : 0;
+      const page = objects.slice(start, start + limit);
+      const next = start + page.length;
+      return next < objects.length
+        ? { objects: page, truncated: true, cursor: `c-${next}` }
+        : { objects: page, truncated: false };
+    },
+  };
+}
+
+test("R2 GET /api/media paginates with R2 cursor (truncated + cursor, ?cursor= for the next page)", async () => {
+  const bucket = createPagedListBucket(2300);
+  const env = makeEnv({ MEDIA: bucket });
+  const get = (qs = "") =>
+    apiMediaFn.onRequestGet(
+      makeCtx(new Request(`https://vade.club/api/media${qs}`, { headers: { Authorization: `Bearer ${env.VADE_TOKEN}` } }), env)
+    );
+
+  const seen = new Set();
+  let qs = "";
+  let pages = 0;
+  while (true) {
+    const res = await get(qs);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    pages += 1;
+    for (const item of body.items) seen.add(item.key);
+    if (!body.truncated) {
+      assert.equal(body.cursor, null);
+      break;
+    }
+    assert.equal(typeof body.cursor, "string");
+    assert.equal(body.items.length, 1000);
+    qs = `?cursor=${encodeURIComponent(body.cursor)}`;
+    assert.ok(pages < 10, "pagination must terminate");
+  }
+  assert.equal(pages, 3);
+  assert.equal(seen.size, 2300);
+  assert.deepEqual(bucket.calls.map((c) => c.cursor), [undefined, "c-1000", "c-2000"]);
+  assert.ok(bucket.calls.every((c) => c.limit === 1000));
+
+  // Некоректний курсор -> 400 без звернення до R2.
+  const before = bucket.calls.length;
+  const bad = await get(`?cursor=${encodeURIComponent("bad cursor\n")}`);
+  assert.equal(bad.status, 400);
+  const tooLong = await get(`?cursor=${"a".repeat(2000)}`);
+  assert.equal(tooLong.status, 400);
+  assert.equal(bucket.calls.length, before);
+});
