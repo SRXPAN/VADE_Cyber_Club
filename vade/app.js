@@ -1180,8 +1180,10 @@
         <div class="status-row" data-status hidden><span class="status__dot"></span><span data-status-text></span></div>
         <ul class="hours">${schedule
           .map((d, i) => {
-            const effective = i === today && todayEx ? todayEx.parsed : d;
-            const note = i === today && todayEx ? t(todayEx.note) : "";
+            // Рядок дня поточного тижня (пн–нд) підміняє виняток на дату цього дня, не лише сьогоднішній.
+            const dayEx = i === today ? todayEx : today >= 0 ? exceptionByDate.get(clubDateKey(i - today)) : undefined;
+            const effective = dayEx ? dayEx.parsed : d;
+            const note = dayEx ? t(dayEx.note) : "";
             return `
           <li${i === today ? ' class="is-today"' : ""}>
             <span>${esc(days[i] || DAYS_EN[i])}${i === today ? `<span class="hours__tag">${esc(ui("hours.today"))}</span>` : ""}</span>

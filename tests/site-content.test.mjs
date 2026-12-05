@@ -944,3 +944,39 @@ test("Task 08 review: clubDateKey uses calendar-day arithmetic, so yesterday's e
   assert.match(autumn.status, /<b>Zamknięte<\/b>/,`status: ${autumn.status}`);
   assert.ok(autumn.status.includes("otwieramy jutro o 12:00"), `status: ${autumn.status}`);
 });
+
+test("Task 08 review: week table — an exception on another day of the current week replaces that day's row", async () => {
+  // Ср 09.12.2026 12:00 CET. Тиждень: пн 07.12 … нд 13.12.
+  const now = Date.parse("2026-12-09T11:00:00Z");
+  const out = await renderAppAt(now, {
+    schemaVersion: 1,
+    hours: {
+      mon: "12:00-00:00",
+      tue: "12:00-00:00",
+      wed: "12:00-00:00",
+      thu: "12:00-00:00",
+      fri: "12:00-06:00",
+      sat: "12:00-06:00",
+      sun: "12:00-00:00",
+      exceptions: [
+        { date: "2026-12-07", hours: "14:00-20:00", note: { pl: "Serwis" } },
+        { date: "2026-12-11", hours: "closed", note: { pl: "Inwentaryzacja" } },
+        { date: "2026-12-14", hours: "10:00-11:00", note: { pl: "Następny tydzień" } },
+      ],
+    },
+  });
+  const week = out.main.match(/<ul class="hours">([\s\S]*?)<\/ul>/);
+  assert.ok(week, "week table rendered");
+  const rows = week[1].split("</li>").filter((r) => r.includes("<li"));
+  assert.equal(rows.length, 7);
+  // Пн (минулий день цього тижня) і пт (майбутній) — з винятків, з приміткою
+  assert.ok(rows[0].includes("14:00 – 20:00") && rows[0].includes("Serwis"), rows[0]);
+  assert.ok(rows[4].includes("Nieczynne") && rows[4].includes("Inwentaryzacja"), rows[4]);
+  assert.equal(rows[4].includes("12:00 – 06:00"), false, rows[4]);
+  // Сьогодні (ср) і решта днів — звичайний графік; виняток наступного тижня рядок пн не чіпає
+  assert.ok(rows[2].includes("is-today") && rows[2].includes("12:00 – 00:00"), rows[2]);
+  assert.ok(rows[1].includes("12:00 – 00:00") && !rows[1].includes("hours__note"), rows[1]);
+  assert.ok(rows[5].includes("12:00 – 06:00"), rows[5]);
+  assert.equal(week[1].includes("Następny tydzień"), false);
+  assert.equal(week[1].includes("10:00 – 11:00"), false);
+});
