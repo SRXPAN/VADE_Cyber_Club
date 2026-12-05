@@ -193,7 +193,20 @@ function makeMockElement(id = "") {
   return el;
 }
 
-function runAppWithFetch(fetchImpl) {
+// Date із зафіксованим "зараз" (new Date() без аргументів і Date.now()) для детермінованих тестів app.js.
+function fixedNowDate(nowMs) {
+  return class FixedNowDate extends Date {
+    constructor(...args) {
+      if (args.length) super(...args);
+      else super(nowMs);
+    }
+    static now() {
+      return nowMs;
+    }
+  };
+}
+
+function runAppWithFetch(fetchImpl, { nowMs } = {}) {
   const baseConfig = vm.runInNewContext(
     `${readFileSync(resolve(VADE_DIR, "config.js"), "utf8")}; window.VADE_CONFIG;`,
     { window: {} }
@@ -220,6 +233,9 @@ function runAppWithFetch(fetchImpl) {
   ]) {
     elementsById.set(id, makeMockElement(id));
   }
+  const statusTextEl = makeMockElement("statusText");
+  const statusEl = makeMockElement("status");
+  statusEl.querySelector = (sel) => (sel === "[data-status-text]" ? statusTextEl : null);
   const headEl = { appendChild: (n) => n };
   const docEl = makeMockElement("html");
   const bodyEl = makeMockElement("body");
@@ -237,7 +253,7 @@ function runAppWithFetch(fetchImpl) {
     },
     getElementsByTagName: () => [{ parentNode: { insertBefore: (n) => n } }],
     querySelector: (sel) => (sel.startsWith("#") ? elementsById.get(sel.slice(1)) || null : null),
-    querySelectorAll: () => [],
+    querySelectorAll: (sel) => (sel === "[data-status]" ? [statusEl] : []),
     addEventListener() {},
   };
 
@@ -249,7 +265,7 @@ function runAppWithFetch(fetchImpl) {
     Intl,
     JSON,
     Math,
-    Date,
+    Date: nowMs === undefined ? Date : fixedNowDate(nowMs),
     Set,
     Map,
     Array,
@@ -295,7 +311,26 @@ function runAppWithFetch(fetchImpl) {
 
   const appCode = readFileSync(resolve(VADE_DIR, "app.js"), "utf8");
   vm.runInNewContext(appCode, sandbox, { filename: "app.js" });
-  return { sandbox, elementsById };
+  return { sandbox, elementsById, statusTextEl };
+}
+
+// Запускає app.js із content.default.json + віддаленим оверлеєм /api/site-content і зафіксованим часом.
+async function renderAppAt(nowMs, remotePayload) {
+  const defaultJson = JSON.parse(readFileSync(resolve(VADE_DIR, "content.default.json"), "utf8"));
+  const run = runAppWithFetch(
+    async (url) => {
+      if (String(url).includes("content.default.json")) return { ok: true, json: async () => structuredClone(defaultJson) };
+      if (String(url).includes("/api/site-content")) return { ok: true, json: async () => structuredClone(remotePayload) };
+      return { ok: false };
+    },
+    { nowMs }
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  return {
+    hero: run.elementsById.get("hero").innerHTML,
+    main: run.elementsById.get("main").innerHTML,
+    status: run.statusTextEl.innerHTML,
+  };
 }
 
 test.beforeEach(() => {
@@ -881,4 +916,31 @@ test("Task 08: promoBar (Europe/Warsaw, UTM, promo_click GA4/Meta/TikTok, a11y),
   assert.ok(newGaEvents.some((a) => a[0] === "event" && a[1] === "promo_click"));
   assert.ok(fbqCalls.some((a) => a[0] === "trackCustom" && a[1] === "promo_click"));
   assert.ok(ttqCalls.some((a) => a[0] === "ClickButton" && a[1]?.description === "promo_click"));
+});
+
+test("Task 08 review: clubDateKey uses calendar-day arithmetic, so yesterday's exception applies right after a DST change", async () => {
+  // Пн 30.03.2026 00:30 CEST (= 2026-03-29T22:30Z), першу добу після переходу на літній час (23 год).
+  // Мінус 24 год дало б 28.03 замість 29.03, і нічний виняток неділі не застосувався б.
+  const springNow = Date.parse("2026-03-29T22:30:00Z");
+  const spring = await renderAppAt(springNow, {
+    schemaVersion: 1,
+    hours: { exceptions: [{ date: "2026-03-29", hours: "18:00-03:00", note: { pl: "Turniej" } }] },
+  });
+  assert.match(spring.status, /<b>Otwarte<\/b>/, `status: ${spring.status}`);
+  assert.ok(spring.status.includes("03:00"), `status: ${spring.status}`);
+
+  // Нд 25.10.2026 00:30 CEST (= 2026-10-24T22:30Z), доба переходу на зимовий час (25 год).
+  // Плюс 24 год дало б знову 25.10 (23:30 CET), і "завтра" (пн 26.10) не знайшлося б.
+  const autumnNow = Date.parse("2026-10-24T22:30:00Z");
+  const autumn = await renderAppAt(autumnNow, {
+    schemaVersion: 1,
+    hours: {
+      exceptions: [
+        { date: "2026-10-24", hours: "12:00-22:00" },
+        { date: "2026-10-25", hours: "closed" },
+      ],
+    },
+  });
+  assert.match(autumn.status, /<b>Zamknięte<\/b>/,`status: ${autumn.status}`);
+  assert.ok(autumn.status.includes("otwieramy jutro o 12:00"), `status: ${autumn.status}`);
 });

@@ -586,23 +586,33 @@
     hasSchedule = schedule.some(Boolean) || hoursExceptions.length > 0;
   }
 
+  // Дата клубу (YYYY-MM-DD) зі зсувом у днях. Арифметика — над календарною датою (Date.UTC(y, m-1, d+n)),
+  // а не ±24 год: у дні переходу на літній/зимовий час доба має 23 або 25 годин.
   function clubDateKey(offsetDays = 0) {
-    const target = new Date(Date.now() + offsetDays * 86400000);
+    const now = new Date(Date.now());
+    let y;
+    let m;
+    let d;
     try {
       const parts = new Intl.DateTimeFormat("en-GB", {
         timeZone: site.timeZone || undefined,
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
-      }).formatToParts(target);
-      const y = parts.find((p) => p.type === "year")?.value;
-      const m = parts.find((p) => p.type === "month")?.value;
-      const d = parts.find((p) => p.type === "day")?.value;
-      if (y && m && d) return `${y}-${m}-${d}`;
+      }).formatToParts(now);
+      y = Number(parts.find((p) => p.type === "year")?.value);
+      m = Number(parts.find((p) => p.type === "month")?.value);
+      d = Number(parts.find((p) => p.type === "day")?.value);
     } catch {
-      /* запасний варіант за локальним часом */
+      /* запасний варіант за локальним часом нижче */
     }
-    return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+    if (!(y > 0 && m > 0 && d > 0)) {
+      y = now.getFullYear();
+      m = now.getMonth() + 1;
+      d = now.getDate();
+    }
+    const target = new Date(Date.UTC(y, m - 1, d + offsetDays));
+    return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, "0")}-${String(target.getUTCDate()).padStart(2, "0")}`;
   }
 
   // Поточний день (0 = понеділок) і хвилини — за часом клубу, а не відвідувача
