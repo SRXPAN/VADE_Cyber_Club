@@ -126,6 +126,14 @@ export function validateHeaders(blocks) {
     if (!has("manifest-src", "'self'")) errors.push("CSP: manifest-src must include 'self'");
     if (!has("img-src", "'self'")) errors.push("CSP: img-src must include 'self' (covers /media/*)");
     if (!has("media-src", "'self'")) errors.push("CSP: media-src must include 'self' (covers /media/*)");
+    for (const frameHost of ["https://player.twitch.tv", "https://www.youtube.com", "https://www.youtube-nocookie.com"]) {
+      if (!has("frame-src", frameHost)) {
+        errors.push(`CSP: frame-src must include ${frameHost}`);
+      }
+    }
+    if ((csp.get("frame-src") || []).some((t) => t === "*" || /^http:/i.test(t))) {
+      errors.push("CSP: frame-src must not allow wildcard * or insecure http:");
+    }
     if (!csp.has("upgrade-insecure-requests")) errors.push("CSP: upgrade-insecure-requests directive is required");
   }
 

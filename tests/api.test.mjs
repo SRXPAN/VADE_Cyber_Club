@@ -912,24 +912,27 @@ test("API-02: tv-config rejects Unicode whitespace obfuscated javascript: scheme
   assert.equal(res.status, 400);
 });
 
-test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 2, accepts 1/2/omitted, rejects unsupported)", async () => {
+test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 3, accepts 1/2/3/omitted, migrates to map_promo scene, rejects unsupported)", async () => {
   const env = makeEnv();
 
-  // Default empty DB returns schemaVersion: 2
+  // Default empty DB returns schemaVersion: 3 + default map_promo scene
   const emptyGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
   assert.equal(emptyGet.status, 200);
-  assert.equal((await emptyGet.json()).schemaVersion, 2);
+  const emptyJson = await emptyGet.json();
+  assert.equal(emptyJson.schemaVersion, 3);
+  assert.deepEqual(emptyJson.scenes, [{ id: "map_promo", name: "Map + Promo", type: "map_promo" }]);
 
-  // Legacy v1 DB record is normalized to schemaVersion: 2 on GET
-  env.DB.setTvRaw(JSON.stringify({ schemaVersion: 1, lang: "en", slides: [], qrCards: [] }));
+  // Legacy v1/v2 DB record is normalized to schemaVersion: 3 and migrated into map_promo scene on GET
+  env.DB.setTvRaw(JSON.stringify({ schemaVersion: 2, lang: "en", slides: [], qrCards: [] }));
   const legacyGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
   assert.equal(legacyGet.status, 200);
   const legacyJson = await legacyGet.json();
-  assert.equal(legacyJson.schemaVersion, 2);
+  assert.equal(legacyJson.schemaVersion, 3);
   assert.equal(legacyJson.lang, "en");
+  assert.deepEqual(legacyJson.scenes, [{ id: "map_promo", name: "Map + Promo", type: "map_promo" }]);
 
-  // POST accepts schemaVersion 1, 2, or omitted and normalizes stored config to 2
-  for (const version of [1, 2, undefined]) {
+  // POST accepts schemaVersion 1, 2, 3, or omitted and normalizes stored config to 3
+  for (const version of [1, 2, 3, undefined]) {
     const body = version === undefined ? { lang: "pl", slides: [], qrCards: [] } : { schemaVersion: version, lang: "pl", slides: [], qrCards: [] };
     const postRes = await tvConfigFn.onRequestPost(
       makeCtx(req("https://vade.club/api/tv-config", { method: "POST", token: env.ADMIN_TOKEN, body }), env)
@@ -938,11 +941,11 @@ test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 2, ac
 
     const getRes = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
     assert.equal(getRes.status, 200);
-    assert.equal((await getRes.json()).schemaVersion, 2);
+    assert.equal((await getRes.json()).schemaVersion, 3);
   }
 
-  // POST rejects unsupported schemaVersion values (3, "2", 0) with 400 bad_schema_version
-  for (const badVersion of [3, "2", 0]) {
+  // POST rejects unsupported schemaVersion values (4, "3", 0) with 400 bad_schema_version
+  for (const badVersion of [4, "3", 0]) {
     const badRes = await tvConfigFn.onRequestPost(
       makeCtx(
         req("https://vade.club/api/tv-config", {
@@ -957,6 +960,23 @@ test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 2, ac
     const badJson = await badRes.json();
     assert.equal(badJson.code, "bad_schema_version");
   }
+
+  // POST validates scenes[].options.streamUrl strictly (Twitch/YouTube HTTPS only)
+  const badStreamRes = await tvConfigFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/tv-config", {
+        method: "POST",
+        token: env.ADMIN_TOKEN,
+        body: {
+          schemaVersion: 3,
+          scenes: [{ id: "live", name: "Live", type: "stream", options: { streamUrl: "https://evil.example/embed" } }],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(badStreamRes.status, 400);
+  assert.equal((await badStreamRes.json()).code, "bad_stream_url");
 });
 
 test("wrangler.toml defines [vars] LEGACY_TOKENS as string without secrets or long hex tokens", () => {

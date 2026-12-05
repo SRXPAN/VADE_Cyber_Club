@@ -18,6 +18,17 @@
       return DEFAULT_SCREEN_ID;
     }
   }
+  function resolvePreviewSceneId(search) {
+    if (!search) return null;
+    try {
+      const raw = new URLSearchParams(search).get("scene");
+      if (!raw) return null;
+      const trimmed = raw.trim();
+      return /^[a-zA-Z0-9_-]{1,32}$/.test(trimmed) ? trimmed : null;
+    } catch {
+      return null;
+    }
+  }
   function nonEmptyUrl(value, fallback) {
     return typeof value === "string" && value.trim() ? value.trim() : fallback;
   }
@@ -31,6 +42,8 @@
     const statusUrl = nonEmptyUrl(raw.statusUrl, nonEmptyUrl(siteCfg.availability?.endpoint, "/api/status"));
     const configUrl = nonEmptyUrl(raw.configUrl, "/api/tv-config");
     const layoutUrl = nonEmptyUrl(raw.layoutUrl, "/api/map-layout");
+    const contentUrl = nonEmptyUrl(raw.contentUrl, "/api/site-content");
+    const contentDefaultUrl = nonEmptyUrl(raw.contentDefaultUrl, "content.default.json");
     const eventsUrl = nonEmptyUrl(raw.eventsUrl, "/api/events");
     const helloUrl = nonEmptyUrl(raw.helloUrl, "/api/tv-hello");
     const heartbeatUrl = nonEmptyUrl(raw.heartbeatUrl, "/api/tv-heartbeat");
@@ -43,6 +56,8 @@
       statusUrl,
       configUrl,
       layoutUrl,
+      contentUrl,
+      contentDefaultUrl,
       eventsUrl,
       helloUrl,
       heartbeatUrl,
@@ -119,6 +134,80 @@
           uk: "\u041F\u0456\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043D\u044F\u2026",
           en: "Connecting\u2026",
           ru: "\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435\u2026"
+        }
+      },
+      scenes: {
+        pricesTitle: {
+          pl: "Strefy i pakiety",
+          uk: "\u0426\u0456\u043D\u0438 \u0437\u043E\u043D \u0456 \u043F\u0430\u043A\u0435\u0442\u0438",
+          en: "Zones & Packages",
+          ru: "\u0426\u0435\u043D\u044B \u0437\u043E\u043D \u0438 \u043F\u0430\u043A\u0435\u0442\u044B"
+        },
+        activeNow: {
+          pl: "Teraz obowi\u0105zuje: {tariff}",
+          uk: "\u0417\u0430\u0440\u0430\u0437 \u0434\u0456\u0454: {tariff}",
+          en: "Active tariff: {tariff}",
+          ru: "\u0421\u0435\u0439\u0447\u0430\u0441 \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u0435\u0442: {tariff}"
+        },
+        weekdayTariff: {
+          pl: "Pn \u2013 Czw (dni robocze)",
+          uk: "\u041F\u043D \u2013 \u0427\u0442 (\u0431\u0443\u0434\u043D\u0456)",
+          en: "Mon \u2013 Thu (weekday)",
+          ru: "\u041F\u043D \u2013 \u0427\u0442 (\u0431\u0443\u0434\u043D\u0438)"
+        },
+        weekendTariff: {
+          pl: "Pt \u2013 Nd (weekend)",
+          uk: "\u041F\u0442 \u2013 \u041D\u0434 (\u0432\u0438\u0445\u0456\u0434\u043D\u0456)",
+          en: "Fri \u2013 Sun (weekend)",
+          ru: "\u041F\u0442 \u2013 \u0412\u0441 (\u0432\u044B\u0445\u043E\u0434\u043D\u044B\u0435)"
+        },
+        packagesTitle: {
+          pl: "Pakiety",
+          uk: "\u041F\u0430\u043A\u0435\u0442\u0438",
+          en: "Packages",
+          ru: "\u041F\u0430\u043A\u0435\u0442\u044B"
+        },
+        perHour: {
+          pl: "z\u0142/godz.",
+          uk: "z\u0142/\u0433\u043E\u0434",
+          en: "z\u0142/h",
+          ru: "z\u0142/\u0447"
+        },
+        liveStreamTitle: {
+          pl: "Transmisja na \u017Cywo",
+          uk: "\u041F\u0440\u044F\u043C\u0430 \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0456\u044F",
+          en: "Live Stream",
+          ru: "\u041F\u0440\u044F\u043C\u0430\u044F \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0438\u044F"
+        },
+        noActiveStream: {
+          pl: "Brak aktywnej transmisji. Podaj adres Twitch lub YouTube w opcjach sceny.",
+          uk: "\u0417\u0430\u0440\u0430\u0437 \u043D\u0435\u043C\u0430\u0454 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0457 \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0456\u0457. \u0412\u043A\u0430\u0436\u0456\u0442\u044C Twitch \u0430\u0431\u043E YouTube URL \u0443 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F\u0445 \u0441\u0446\u0435\u043D\u0438.",
+          en: "No active stream right now. Configure a Twitch or YouTube URL in scene options.",
+          ru: "\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0438\u0438. \u0423\u043A\u0430\u0436\u0438\u0442\u0435 Twitch \u0438\u043B\u0438 YouTube URL \u0432 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445 \u0441\u0446\u0435\u043D\u044B."
+        },
+        announcementTitle: {
+          pl: "Og\u0142oszenie klubu",
+          uk: "\u041E\u0433\u043E\u043B\u043E\u0448\u0435\u043D\u043D\u044F \u043A\u043B\u0443\u0431\u0443",
+          en: "Club Announcement",
+          ru: "\u041E\u0431\u044A\u044F\u0432\u043B\u0435\u043D\u0438\u0435 \u043A\u043B\u0443\u0431\u0430"
+        },
+        nightMode: {
+          pl: "Tryb nocny",
+          uk: "\u041D\u0456\u0447\u043D\u0438\u0439 \u0440\u0435\u0436\u0438\u043C",
+          en: "Night Mode",
+          ru: "\u041D\u043E\u0447\u043D\u043E\u0439 \u0440\u0435\u0436\u0438\u043C"
+        },
+        freePcsLabel: {
+          pl: "Wolne PC",
+          uk: "\u0412\u0456\u043B\u044C\u043D\u0456 \u041F\u041A",
+          en: "Free PCs",
+          ru: "\u0421\u0432\u043E\u0431\u043E\u0434\u043D\u044B\u0435 \u041F\u041A"
+        },
+        noPromoSlides: {
+          pl: "Brak aktywnych slajd\xF3w promocyjnych",
+          uk: "\u041D\u0435\u043C\u0430\u0454 \u0430\u043A\u0442\u0438\u0432\u043D\u0438\u0445 \u043F\u0440\u043E\u043C\u043E-\u0441\u043B\u0430\u0439\u0434\u0456\u0432",
+          en: "No active promo slides",
+          ru: "\u041D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u0445 \u043F\u0440\u043E\u043C\u043E-\u0441\u043B\u0430\u0439\u0434\u043E\u0432"
         }
       }
     }
@@ -198,6 +287,28 @@
         return { hour: d.getHours(), minute: d.getMinutes() };
       }
     };
+    const clubDayAndMinute = () => {
+      try {
+        const parts = new Intl.DateTimeFormat("en-US", {
+          weekday: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+          timeZone
+        }).formatToParts(/* @__PURE__ */ new Date());
+        const wk = parts.find((p) => p.type === "weekday")?.value ?? "";
+        const dayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+        const hm = clubHourMinute();
+        return {
+          day: dayMap[wk] ?? (/* @__PURE__ */ new Date()).getDay(),
+          hour: hm.hour,
+          minute: hm.minute
+        };
+      } catch {
+        const d = /* @__PURE__ */ new Date();
+        return { day: d.getDay(), hour: d.getHours(), minute: d.getMinutes() };
+      }
+    };
     const setLangFromConfig = (raw) => {
       if (urlForcedLang || !raw) return false;
       const nextLang = normalizeLangCode(raw);
@@ -212,7 +323,8 @@
       t,
       zoneTitle,
       formatClubTime,
-      clubHourMinute
+      clubHourMinute,
+      clubDayAndMinute
     };
   }
 
@@ -543,6 +655,894 @@
     };
   }
 
+  // src/scenes/mediaHelpers.ts
+  var SAFE_RASTER_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
+  var SAFE_LAN_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+  var SAFE_RASTER_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
+  var SAFE_LAN_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png|svg)$/i;
+  var SAFE_MEDIA_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png|mp4|webm)$/i;
+  var SAFE_MEDIA_IMG_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png)$/i;
+  var SAFE_BG_LOCAL_ASSET_RE = /^(?:\/tv-assets\/[a-f0-9]{16}|\/media\/[a-f0-9]{16,64}|(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+)\.(?:webp|jpg|jpeg|png)$/i;
+  var INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  var TWITCH_HOSTS = /* @__PURE__ */ new Set(["twitch.tv", "www.twitch.tv", "m.twitch.tv", "player.twitch.tv"]);
+  var YOUTUBE_HOSTS = /* @__PURE__ */ new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtube-nocookie.com"]);
+  var TWITCH_CHANNEL_RE = /^[a-zA-Z0-9_]{1,32}$/;
+  var YOUTUBE_VIDEO_RE = /^[a-zA-Z0-9_-]{11}$/;
+  var HEX_COLOR_RE2 = /^#[0-9a-fA-F]{6}$/;
+  function safeImgSrc(src, kioskCfg) {
+    if (typeof src !== "string") return "";
+    const trimmed = src.trim();
+    if (kioskCfg.mode === "lan") {
+      return SAFE_LAN_DATA_RE.test(trimmed) || SAFE_LAN_LOCAL_RE.test(trimmed) || SAFE_MEDIA_RE.test(trimmed) ? trimmed : "";
+    }
+    return SAFE_RASTER_DATA_RE.test(trimmed) || SAFE_RASTER_LOCAL_RE.test(trimmed) || SAFE_MEDIA_RE.test(trimmed) ? trimmed : "";
+  }
+  function safeCardBgSrc(src) {
+    if (typeof src !== "string") return "";
+    const trimmed = src.trim();
+    if (!trimmed || trimmed.includes("..")) return "";
+    return SAFE_RASTER_DATA_RE.test(trimmed) || SAFE_BG_LOCAL_ASSET_RE.test(trimmed) || SAFE_MEDIA_IMG_RE.test(trimmed) ? trimmed : "";
+  }
+  function isWifiQrText(v) {
+    return typeof v === "string" && /^WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
+  }
+  function resolveQrSrc(card, kioskCfg, qrApi) {
+    if (card.qrSource === "upload") {
+      return safeImgSrc(card.qrImageDataUrl, kioskCfg);
+    }
+    if (card.qrText) {
+      if (qrApi && typeof qrApi.toDataUrl === "function") {
+        try {
+          return qrApi.toDataUrl(String(card.qrText));
+        } catch {
+          return "";
+        }
+      }
+      if (kioskCfg.mode === "lan") {
+        return `${kioskCfg.qrUrl}?text=${encodeURIComponent(String(card.qrText))}`;
+      }
+    }
+    return "";
+  }
+  function filterActiveSlides(rawSlides, kioskCfg, filterTag) {
+    const tag = filterTag ? filterTag.trim().toLowerCase() : "";
+    return (Array.isArray(rawSlides) ? rawSlides : []).filter((s) => {
+      if (!s || s.enabled === false || !safeImgSrc(s.imageDataUrl, kioskCfg)) return false;
+      if (!tag) return true;
+      const tags = Array.isArray(s.tags) ? s.tags.map((t) => String(t).trim().toLowerCase()) : [];
+      return tags.includes(tag);
+    });
+  }
+  function slideSignature(slides, extra = "") {
+    const refSig = (v) => {
+      const s = typeof v === "string" ? v : "";
+      return s.length <= 48 ? s : `${s.length}:${s.slice(0, 24)}:${s.slice(-16)}`;
+    };
+    return JSON.stringify({
+      extra,
+      slides: slides.map(
+        (s) => `${s.id}:${s.enabled}:${s.mode}:${s.title}:${s.subtitle}:${s.durationSec}:${(s.tags || []).join(",")}:${refSig(s.imageDataUrl)}`
+      )
+    });
+  }
+  function computeZoneGroups(status, mapRenderer, i18n) {
+    if (!status || !Array.isArray(status.pcs) || !status.pcs.length) {
+      return [
+        { key: "Standard", label: i18n.zoneTitle("Standard"), free: 0, total: 20, stream: false },
+        { key: "Streamer", label: i18n.zoneTitle("Streamer"), free: 0, total: 2, stream: true }
+      ];
+    }
+    const groups = [];
+    for (const raw of status.pcs) {
+      const state = mapRenderer.normState(raw.state);
+      const key = raw.zone || "";
+      let group = groups.find((g) => g.key === key);
+      if (!group) {
+        group = {
+          key,
+          label: i18n.zoneTitle(key) || i18n.ui("availability.otherZone"),
+          free: 0,
+          total: 0,
+          stream: /stream/i.test(key)
+        };
+        groups.push(group);
+      }
+      group.total += 1;
+      if (state === "free") group.free += 1;
+    }
+    return groups;
+  }
+  function resolveClubStreamEmbedUrl(rawUrl, parentHost, muted) {
+    if (typeof rawUrl !== "string") return null;
+    const cleaned = rawUrl.trim();
+    if (!cleaned || cleaned.length > 300) return null;
+    let parsed;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (TWITCH_HOSTS.has(host)) {
+      let channel = "";
+      if (host === "player.twitch.tv") {
+        channel = (parsed.searchParams.get("channel") ?? "").trim();
+      } else {
+        const segs = parsed.pathname.split("/").filter(Boolean);
+        if (segs.length === 1) channel = segs[0] ?? "";
+      }
+      if (!TWITCH_CHANNEL_RE.test(channel)) return null;
+      const safeParent = /^[a-zA-Z0-9.-]{1,128}$/.test(parentHost) ? parentHost : "localhost";
+      return {
+        provider: "twitch",
+        embedUrl: `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(safeParent)}&muted=${muted ? "true" : "false"}&autoplay=true`
+      };
+    }
+    if (YOUTUBE_HOSTS.has(host)) {
+      let videoId = "";
+      if (host === "youtu.be") {
+        videoId = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+      } else {
+        const segs = parsed.pathname.split("/").filter(Boolean);
+        if (parsed.pathname === "/watch") {
+          videoId = parsed.searchParams.get("v") ?? "";
+        } else if ((segs[0] === "embed" || segs[0] === "live") && segs[1]) {
+          videoId = segs[1];
+        }
+      }
+      if (!YOUTUBE_VIDEO_RE.test(videoId)) return null;
+      return {
+        provider: "youtube",
+        embedUrl: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=${muted ? "1" : "0"}&rel=0&modestbranding=1`
+      };
+    }
+    return null;
+  }
+  function isWeekendTariffNow(i18n) {
+    const { day, hour } = i18n.clubDayAndMinute();
+    if (day === 5 || day === 6 || day === 0) return true;
+    if (day === 1 && hour < 6) return true;
+    return false;
+  }
+  function resolveActiveTariffLabel(content, i18n) {
+    const weekend = isWeekendTariffNow(i18n);
+    const zones = Array.isArray(content?.zones) ? content.zones : [];
+    for (const z of zones) {
+      if (!z || !Array.isArray(z.rates) || z.rates.length < 2) continue;
+      const candidate = weekend ? z.rates[1] : z.rates[0];
+      if (candidate?.days) return i18n.t(candidate.days);
+    }
+    return weekend ? i18n.ui("availability.scenes.weekendTariff") : i18n.ui("availability.scenes.weekdayTariff");
+  }
+  function parseUpdatedDate(updated) {
+    if (typeof updated === "number" && Number.isFinite(updated) && updated > 0) {
+      return new Date(updated > 1e11 ? updated : updated * 1e3);
+    }
+    if (typeof updated === "string" && updated.trim()) {
+      const ms = Date.parse(updated);
+      if (!Number.isNaN(ms)) return new Date(ms);
+    }
+    return null;
+  }
+
+  // src/scenes/announcement.ts
+  function createAnnouncementScene() {
+    return {
+      type: "announcement",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const site = state.siteCfg.site ?? {};
+        const opts = state.scene.options ?? {};
+        const sev = opts.severity === "urgent" || opts.severity === "warn" ? opts.severity : "info";
+        const title = opts.title?.trim() || state.scene.name || state.i18n.ui("availability.scenes.announcementTitle");
+        const body = opts.body?.trim() || "";
+        const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+        const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+        const pillsHtml = groups.map((g) => {
+          const val = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
+          return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${hasPcs && g.free > 0 ? " is-avail" : ""}"><b>${esc(g.label)}:</b> <span>${val}</span></span>`;
+        }).join("");
+        stage.innerHTML = `
+        <div class="tv-scene tv-scene--announcement">
+          <header class="tv-top">
+            <div class="tv-brand">
+              <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
+              <div class="tv-brand__text">
+                <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
+                <h1 class="tv-brand__title">${esc(state.i18n.ui("availability.scenes.announcementTitle"))}</h1>
+              </div>
+            </div>
+            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+          </header>
+
+          <main class="tv-announce-stage">
+            <div class="tv-announce-card tv-announce-card--${sev}">
+              <span class="tv-announce-badge tv-announce-badge--${sev}">${esc(sev.toUpperCase())}</span>
+              <h2 class="tv-announce-title">${esc(title)}</h2>
+              ${body ? `<p class="tv-announce-body">${esc(body)}</p>` : ""}
+            </div>
+          </main>
+
+          <footer class="tv-bottom">
+            <div class="tv-zones">${pillsHtml}</div>
+          </footer>
+        </div>`;
+      },
+      destroy() {
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/mapOnly.ts
+  function createMapOnlyScene() {
+    return {
+      type: "map_only",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const site = state.siteCfg.site ?? {};
+        const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+        const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+        const byNum = state.status ? state.mapRenderer.indexPcs(state.status.pcs) : /* @__PURE__ */ new Map();
+        const updatedDate = state.status ? parseUpdatedDate(state.status.updated) : null;
+        const updatedText = updatedDate ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updatedDate) }) : state.i18n.ui("availability.tv.loading");
+        const zoneCardsHtml = groups.map((g) => {
+          const val = hasPcs ? `${esc(g.free)}` : "\u2014";
+          const tot = `/ ${esc(g.total)}`;
+          const cls = `tv-maponly-card${g.stream ? " tv-maponly-card--stream" : ""}${hasPcs && g.free > 0 ? " is-avail" : ""}`;
+          return `
+            <div class="${cls}">
+              <div class="tv-maponly-card__name">${esc(g.label)}</div>
+              <div class="tv-maponly-card__nums"><strong>${val}</strong><span>${tot}</span></div>
+            </div>`;
+        }).join("");
+        const svgHtml = state.mapRenderer.renderSvg(byNum, {
+          interactive: false,
+          svgClass: "tv-map__svg",
+          labels: state.mapLabels
+        });
+        const legendHtml = [
+          { cls: "free", label: state.i18n.ui("availability.state.free") },
+          { cls: "busy", label: state.i18n.ui("availability.state.busy") },
+          { cls: "maint", label: state.i18n.ui("availability.state.maintenance") },
+          { cls: "off", label: state.i18n.ui("availability.state.offline") }
+        ].map(
+          (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
+        ).join("");
+        stage.innerHTML = `
+        <div class="tv-scene tv-scene--map-only">
+          <header class="tv-top">
+            <div class="tv-brand">
+              <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
+              <div class="tv-brand__text">
+                <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
+                <h1 class="tv-brand__title">${esc(state.i18n.ui("availability.tv.title"))}</h1>
+              </div>
+            </div>
+            <div class="tv-maponly-cards">${zoneCardsHtml}</div>
+            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+          </header>
+          <main class="tv-stage tv-stage--full" aria-live="polite">${svgHtml}</main>
+          <footer class="tv-bottom">
+            <div class="tv-legend">${legendHtml}</div>
+            <div class="tv-meta"><span class="tv-updated">${esc(updatedText)}</span></div>
+          </footer>
+        </div>`;
+      },
+      destroy() {
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/mapPromo.ts
+  function createCarouselController(containerSelector, slides, defaultSec, timerRef) {
+    const showSlideAt = (idx) => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      const bannersEl = containerSelector();
+      if (!bannersEl || !slides.length) return;
+      const activeIdx = (idx % slides.length + slides.length) % slides.length;
+      bannersEl.querySelectorAll(".tv-slide").forEach((el, i) => el.classList.toggle("is-active", i === activeIdx));
+      bannersEl.querySelectorAll(".tv-slide__dot").forEach((el, i) => el.classList.toggle("is-active", i === activeIdx));
+      const current = slides[activeIdx];
+      const sec = Math.min(30, Math.max(5, Number(current?.durationSec) || defaultSec));
+      const bar = bannersEl.querySelector(".tv-slide__bar");
+      if (bar) {
+        bar.style.transition = "none";
+        bar.style.width = "0%";
+        void bar.offsetWidth;
+        if (slides.length > 1) {
+          bar.style.transition = `width ${sec}s linear`;
+          bar.style.width = "100%";
+        } else {
+          bar.style.width = "100%";
+        }
+      }
+      if (slides.length > 1) {
+        timerRef.current = setTimeout(() => showSlideAt(activeIdx + 1), sec * 1e3);
+      }
+    };
+    return showSlideAt;
+  }
+  function createMapPromoScene() {
+    let lastRightSig = "";
+    const slideTimer = { current: null };
+    const stopTimer = () => {
+      if (slideTimer.current !== null) {
+        clearTimeout(slideTimer.current);
+        slideTimer.current = null;
+      }
+    };
+    return {
+      type: "map_promo",
+      render(state) {
+        const rootEl = document.getElementById("tvRoot");
+        const logoEl = document.getElementById("tvLogo");
+        const brandEl = document.getElementById("tvBrand");
+        const titleEl = document.getElementById("tvTitle");
+        const zonesEl = document.getElementById("tvZones");
+        const mapEl = document.getElementById("tvMap");
+        const legendEl = document.getElementById("tvLegend");
+        const clockEl = document.getElementById("tvClock");
+        const updatedEl = document.getElementById("tvUpdated");
+        const rightEl = document.getElementById("tvRight");
+        const bannersEl = document.getElementById("tvBanners");
+        const qrRowEl = document.getElementById("tvQrRow");
+        const site = state.siteCfg.site ?? {};
+        if (logoEl && site.logo) logoEl.src = site.logo;
+        if (brandEl) brandEl.textContent = site.name || "VADE";
+        if (titleEl) titleEl.textContent = state.i18n.ui("availability.tv.title");
+        if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+        if (legendEl) {
+          legendEl.innerHTML = [
+            { cls: "free", label: state.i18n.ui("availability.state.free") },
+            { cls: "busy", label: state.i18n.ui("availability.state.busy") },
+            { cls: "maint", label: state.i18n.ui("availability.state.maintenance") },
+            { cls: "off", label: state.i18n.ui("availability.state.offline") }
+          ].map(
+            (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
+          ).join("");
+        }
+        if (zonesEl) {
+          const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+          const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+          zonesEl.innerHTML = groups.map((g) => {
+            const countText = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
+            const availCls = hasPcs && g.free > 0 ? " is-avail" : "";
+            return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${availCls}"><b>${esc(g.label)}:</b> <span>${countText}</span></span>`;
+          }).join("");
+        }
+        if (mapEl) {
+          const byNum = state.status ? state.mapRenderer.indexPcs(state.status.pcs) : /* @__PURE__ */ new Map();
+          mapEl.innerHTML = state.mapRenderer.renderSvg(byNum, {
+            interactive: false,
+            svgClass: "tv-map__svg",
+            labels: state.mapLabels
+          });
+        }
+        if (updatedEl) {
+          const updatedDate = state.status ? parseUpdatedDate(state.status.updated) : null;
+          updatedEl.textContent = updatedDate ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updatedDate) }) : state.i18n.ui("availability.tv.loading");
+        }
+        if (!rootEl || !rightEl || !bannersEl || !qrRowEl) return;
+        const slides = filterActiveSlides(state.cfg.slides, state.kioskCfg);
+        const cardsWithQr = [];
+        for (const c of Array.isArray(state.cfg.qrCards) ? state.cfg.qrCards : []) {
+          if (!c || c.enabled === false) continue;
+          const scope = c.scope || "both";
+          if (state.kioskCfg.mode === "lan" ? scope === "public" : scope === "lan" || isWifiQrText(c.qrText)) continue;
+          const qrSrc = resolveQrSrc(c, state.kioskCfg, state.qrApi);
+          if (!qrSrc) continue;
+          cardsWithQr.push({ card: c, qrSrc });
+          if (cardsWithQr.length >= 4) break;
+        }
+        const refSig = (v) => {
+          const s = typeof v === "string" ? v : "";
+          return s.length <= 48 ? s : `${s.length}:${s.slice(0, 24)}:${s.slice(-16)}`;
+        };
+        const cardsSig = cardsWithQr.map(
+          ({ card: c }) => `${c.id}:${c.enabled}:${c.scope || "both"}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${c.accentColor || ""}:${refSig(c.qrImageDataUrl)}:${refSig(c.bgImageDataUrl)}`
+        ).join("|");
+        const sig = `${state.scene.id}:${state.cfg.lang}:${state.cfg.defaultSlideDurationSec}:${slideSignature(slides, cardsSig)}`;
+        if (sig === lastRightSig) return;
+        lastRightSig = sig;
+        stopTimer();
+        if (!slides.length && !cardsWithQr.length) {
+          rightEl.hidden = true;
+          rootEl.classList.add("tv--map-only");
+          bannersEl.innerHTML = "";
+          qrRowEl.innerHTML = "";
+          return;
+        }
+        rootEl.classList.remove("tv--map-only");
+        rightEl.hidden = false;
+        if (slides.length) {
+          const slidesHtml = slides.map((s, i) => {
+            const imgSrc = safeImgSrc(s.imageDataUrl, state.kioskCfg);
+            const isVideoSlide = /\.(?:mp4|webm)$/i.test(imgSrc);
+            const withText = s.mode === "with_text" && (s.title || s.subtitle);
+            return `
+              <div class="tv-slide${i === 0 ? " is-active" : ""}">
+                ${isVideoSlide ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`}
+                ${withText ? `<div class="tv-slide__scrim">
+                        ${s.title ? `<h2 class="tv-slide__title">${esc(s.title)}</h2>` : ""}
+                        ${s.subtitle ? `<p class="tv-slide__sub">${esc(s.subtitle)}</p>` : ""}
+                      </div>` : ""}
+              </div>`;
+          }).join("");
+          const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
+          bannersEl.innerHTML = `${slidesHtml}${dotsHtml}<div class="tv-slide__bar-track"><div class="tv-slide__bar"></div></div>`;
+          const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
+          const showSlide = createCarouselController(() => document.getElementById("tvBanners"), slides, defaultSec, slideTimer);
+          showSlide(0);
+        } else {
+          bannersEl.innerHTML = `
+          <div class="tv-promo-fallback">
+            <img src="${esc(site.logo || "assets/logo.svg")}" alt="">
+            <div class="tv-promo-fallback__name">${esc(site.name || "VADE")}</div>
+            <div class="tv-promo-fallback__tag">${esc(state.i18n.t(site.tagline))}</div>
+          </div>`;
+        }
+        if (cardsWithQr.length) {
+          qrRowEl.hidden = false;
+          qrRowEl.style.setProperty("--qr-cols", String(cardsWithQr.length));
+          const cardMeta = cardsWithQr.map(({ card, qrSrc }) => {
+            const bgImg = card.bgType === "image" ? safeCardBgSrc(card.bgImageDataUrl) : "";
+            const rawBg = String(card.bgColor || "").trim();
+            const bgColor = HEX_COLOR_RE2.test(rawBg) ? rawBg : "#161b26";
+            const rawAccent = String(card.accentColor || "").trim();
+            const accentColor = HEX_COLOR_RE2.test(rawAccent) ? rawAccent : bgColor;
+            return { card, qrSrc, bgImg, bgColor, accentColor };
+          });
+          qrRowEl.innerHTML = cardMeta.map(
+            ({ card, qrSrc, bgImg }) => `
+              <div class="tv-qr-card${bgImg ? " tv-qr-card--has-bg" : ""}">
+                <div class="tv-qr-card__box">
+                  ${qrSrc ? `<img src="${esc(qrSrc)}" alt="${esc(card.label || "QR")}">` : ""}
+                </div>
+                <div class="tv-qr-card__text">
+                  <div class="tv-qr-card__label">${esc(card.label || "")}</div>
+                  ${card.sublabel ? `<div class="tv-qr-card__sub">${esc(card.sublabel)}</div>` : ""}
+                </div>
+              </div>`
+          ).join("");
+          qrRowEl.querySelectorAll(".tv-qr-card").forEach((node, idx) => {
+            const meta = cardMeta[idx];
+            const el = node;
+            if (!meta) return;
+            el.style.setProperty("--tv-accent", meta.accentColor);
+            el.style.backgroundColor = meta.bgColor;
+            if (meta.accentColor !== "#161b26") el.style.borderColor = meta.accentColor;
+            if (meta.bgImg) el.style.backgroundImage = `url("${meta.bgImg}")`;
+          });
+        } else {
+          qrRowEl.hidden = true;
+          qrRowEl.innerHTML = "";
+        }
+      },
+      destroy() {
+        stopTimer();
+        lastRightSig = "";
+      }
+    };
+  }
+
+  // src/scenes/night.ts
+  function createNightScene() {
+    let lastSlidesSig = "";
+    let timer = null;
+    let nightSlides = [];
+    let currentIdx = 0;
+    const stopTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const showAt = (idx, defaultSec) => {
+      stopTimer();
+      const stage = document.getElementById("tvSceneStage");
+      if (!stage || !nightSlides.length) return;
+      currentIdx = (idx % nightSlides.length + nightSlides.length) % nightSlides.length;
+      stage.querySelectorAll(".tv-slide").forEach((el, i) => el.classList.toggle("is-active", i === currentIdx));
+      const current = nightSlides[currentIdx];
+      const sec = Math.min(30, Math.max(5, Number(current?.durationSec) || defaultSec));
+      if (nightSlides.length > 1) {
+        timer = setTimeout(() => showAt(currentIdx + 1, defaultSec), sec * 1e3);
+      }
+    };
+    return {
+      type: "night",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const tag = state.scene.options?.slideTag?.trim() || "night";
+        const rawDim = Number(state.scene.options?.dimOpacity);
+        const dimOpacity = Number.isFinite(rawDim) ? Math.min(0.9, Math.max(0, rawDim)) : 0.58;
+        const slides = filterActiveSlides(state.cfg.slides, state.kioskCfg, tag);
+        const sig = `${state.scene.id}:${tag}:${state.cfg.defaultSlideDurationSec}:${slideSignature(slides)}`;
+        const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+        const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+        const zonesHtml = groups.map((g) => {
+          const count = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
+          return `<span class="tv-night__pill"><b>${esc(g.label)}:</b> ${count}</span>`;
+        }).join("");
+        if (sig === lastSlidesSig && stage.querySelector(".tv-scene--night")) {
+          const sceneEl2 = stage.querySelector(".tv-scene--night");
+          if (sceneEl2) sceneEl2.style.setProperty("--night-dim", String(dimOpacity));
+          const clockEl = stage.querySelector(".tv-night__clock");
+          if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          const zonesBox = stage.querySelector(".tv-night__zones");
+          if (zonesBox) zonesBox.innerHTML = zonesHtml;
+          return;
+        }
+        lastSlidesSig = sig;
+        stopTimer();
+        nightSlides = slides;
+        const slidesHtml = slides.map((s, i) => {
+          const imgSrc = safeImgSrc(s.imageDataUrl, state.kioskCfg);
+          const isVideo = /\.(?:mp4|webm)$/i.test(imgSrc);
+          return `
+            <div class="tv-slide${i === 0 ? " is-active" : ""}">
+              ${isVideo ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "Night")}">`}
+            </div>`;
+        }).join("");
+        const site = state.siteCfg.site ?? {};
+        stage.innerHTML = `
+        <div class="tv-scene tv-scene--night">
+          ${slides.length ? `<div class="tv-night__bg">${slidesHtml}</div>` : ""}
+          <div class="tv-night__veil" aria-hidden="true"></div>
+          <div class="tv-night__content">
+            <div class="tv-night__card">
+              <div class="tv-night__eyebrow">${esc(site.name || "VADE")} \xB7 ${esc(state.i18n.ui("availability.scenes.nightMode"))}</div>
+              <div class="tv-night__clock">${esc(state.i18n.formatClubTime(state.now))}</div>
+              <div class="tv-night__zones">${zonesHtml}</div>
+            </div>
+          </div>
+        </div>`;
+        const sceneEl = stage.querySelector(".tv-scene--night");
+        if (sceneEl) sceneEl.style.setProperty("--night-dim", String(dimOpacity));
+        if (slides.length) {
+          const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
+          showAt(0, defaultSec);
+        }
+      },
+      destroy() {
+        stopTimer();
+        lastSlidesSig = "";
+        nightSlides = [];
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/prices.ts
+  function createPricesScene() {
+    return {
+      type: "prices",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const site = state.siteCfg.site ?? {};
+        const content = state.siteContent;
+        const zones = Array.isArray(content?.zones) ? content.zones : [];
+        const packages = state.scene.options?.showPackages === false ? [] : Array.isArray(content?.packages) ? content.packages : [];
+        const weekendNow = isWeekendTariffNow(state.i18n);
+        const activeTariffLabel = resolveActiveTariffLabel(content, state.i18n);
+        const activeBadgeText = state.i18n.ui("availability.scenes.activeNow", { tariff: activeTariffLabel });
+        const perHourLabel = state.i18n.ui("availability.scenes.perHour");
+        const zonesHtml = zones.slice(0, 6).map((z) => {
+          const zName = state.i18n.t(z.name);
+          const badge = z.badge ? state.i18n.t(z.badge) : "";
+          const unit = z.unit ? state.i18n.t(z.unit) : perHourLabel;
+          const rates = Array.isArray(z.rates) ? z.rates : [];
+          let ratesHtml = "";
+          if (rates.length) {
+            ratesHtml = rates.map((r, idx) => {
+              const isActive = rates.length >= 2 ? weekendNow ? idx === 1 : idx === 0 : true;
+              return `
+                  <div class="tv-price-rate${isActive ? " is-active-rate" : ""}">
+                    <div class="tv-price-rate__days">
+                      <strong>${esc(state.i18n.t(r.days))}</strong>
+                      ${r.hours ? `<span>${esc(state.i18n.t(r.hours))}</span>` : ""}
+                    </div>
+                    <div class="tv-price-rate__val">${esc(r.price)} <small>${esc(unit)}</small></div>
+                  </div>`;
+            }).join("");
+          } else if (typeof z.price === "number") {
+            ratesHtml = `
+              <div class="tv-price-rate is-active-rate">
+                <div class="tv-price-rate__days"><strong>${esc(zName)}</strong></div>
+                <div class="tv-price-rate__val">${esc(z.price)} <small>${esc(unit)}</small></div>
+              </div>`;
+          }
+          const specsHtml = (Array.isArray(z.specs) ? z.specs : []).slice(0, 4).map((sp) => `<span class="tv-price-spec">${esc(state.i18n.t(sp))}</span>`).join("");
+          return `
+            <article class="tv-price-card${z.featured ? " is-featured" : ""}">
+              <div class="tv-price-card__head">
+                <h2 class="tv-price-card__title">${esc(zName)}</h2>
+                ${badge ? `<span class="tv-price-badge">${esc(badge)}</span>` : ""}
+              </div>
+              <div class="tv-price-card__rates">${ratesHtml}</div>
+              ${specsHtml ? `<div class="tv-price-card__specs">${specsHtml}</div>` : ""}
+            </article>`;
+        }).join("");
+        const packagesHtml = packages.length ? `
+          <section class="tv-packages-section">
+            <h3 class="tv-packages-title">${esc(state.i18n.ui("availability.scenes.packagesTitle"))}</h3>
+            <div class="tv-packages-grid">
+              ${packages.slice(0, 4).map((p) => {
+          const unit = p.unit ? state.i18n.t(p.unit) : "z\u0142";
+          const details = [state.i18n.t(p.details), state.i18n.t(p.hours), state.i18n.t(p.bonus)].filter(Boolean).join(" \xB7 ");
+          return `
+                    <div class="tv-package-card">
+                      <div class="tv-package-card__top">
+                        <strong>${esc(state.i18n.t(p.name))}</strong>
+                        <span class="tv-package-card__price">${esc(p.price)} ${esc(unit)}</span>
+                      </div>
+                      ${details ? `<div class="tv-package-card__meta">${esc(details)}</div>` : ""}
+                    </div>`;
+        }).join("")}
+            </div>
+          </section>` : "";
+        stage.innerHTML = `
+        <div class="tv-scene tv-scene--prices">
+          <header class="tv-top">
+            <div class="tv-brand">
+              <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
+              <div class="tv-brand__text">
+                <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
+                <h1 class="tv-brand__title">${esc(state.i18n.ui("availability.scenes.pricesTitle"))}</h1>
+              </div>
+            </div>
+            <div class="tv-active-tariff-pill">${esc(activeBadgeText)}</div>
+            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+          </header>
+          <main class="tv-prices-main">
+            <div class="tv-prices-grid">${zonesHtml}</div>
+            ${packagesHtml}
+          </main>
+        </div>`;
+      },
+      destroy() {
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/promoFull.ts
+  function createPromoFullScene() {
+    let lastSig = "";
+    let timer = null;
+    let activeSlides = [];
+    let currentIdx = 0;
+    const stopTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const showAt = (idx, defaultSec) => {
+      stopTimer();
+      const stage = document.getElementById("tvSceneStage");
+      if (!stage || !activeSlides.length) return;
+      currentIdx = (idx % activeSlides.length + activeSlides.length) % activeSlides.length;
+      stage.querySelectorAll(".tv-slide").forEach((el, i) => el.classList.toggle("is-active", i === currentIdx));
+      stage.querySelectorAll(".tv-slide__dot").forEach((el, i) => el.classList.toggle("is-active", i === currentIdx));
+      const current = activeSlides[currentIdx];
+      const sec = Math.min(30, Math.max(5, Number(current?.durationSec) || defaultSec));
+      const bar = stage.querySelector(".tv-slide__bar");
+      if (bar) {
+        bar.style.transition = "none";
+        bar.style.width = "0%";
+        void bar.offsetWidth;
+        if (activeSlides.length > 1) {
+          bar.style.transition = `width ${sec}s linear`;
+          bar.style.width = "100%";
+        } else {
+          bar.style.width = "100%";
+        }
+      }
+      if (activeSlides.length > 1) {
+        timer = setTimeout(() => showAt(currentIdx + 1, defaultSec), sec * 1e3);
+      }
+    };
+    return {
+      type: "promo_full",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const showClock = state.scene.options?.showClock !== false;
+        const clockEl = stage.querySelector(".tv-promofull__clock");
+        const slides = filterActiveSlides(state.cfg.slides, state.kioskCfg);
+        const sig = `${state.scene.id}:${showClock}:${state.cfg.defaultSlideDurationSec}:${state.cfg.lang}:${slideSignature(slides)}`;
+        if (sig === lastSig) {
+          if (clockEl && showClock) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          return;
+        }
+        lastSig = sig;
+        stopTimer();
+        activeSlides = slides;
+        const site = state.siteCfg.site ?? {};
+        const cornerHud = showClock ? `<div class="tv-promofull__hud">
+             <span class="tv-promofull__brand">${esc(site.name || "VADE")}</span>
+             <span class="tv-promofull__clock">${esc(state.i18n.formatClubTime(state.now))}</span>
+           </div>` : "";
+        if (slides.length) {
+          const slidesHtml = slides.map((s, i) => {
+            const imgSrc = safeImgSrc(s.imageDataUrl, state.kioskCfg);
+            const isVideo = /\.(?:mp4|webm)$/i.test(imgSrc);
+            const withText = s.mode === "with_text" && (s.title || s.subtitle);
+            return `
+              <div class="tv-slide${i === 0 ? " is-active" : ""}">
+                ${isVideo ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`}
+                ${withText ? `<div class="tv-slide__scrim">
+                        ${s.title ? `<h2 class="tv-slide__title tv-slide__title--lg">${esc(s.title)}</h2>` : ""}
+                        ${s.subtitle ? `<p class="tv-slide__sub tv-slide__sub--lg">${esc(s.subtitle)}</p>` : ""}
+                      </div>` : ""}
+              </div>`;
+          }).join("");
+          const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
+          stage.innerHTML = `
+          <div class="tv-scene tv-scene--promo-full">
+            <div class="tv-promofull__frame">
+              ${slidesHtml}
+              ${dotsHtml}
+              <div class="tv-slide__bar-track"><div class="tv-slide__bar"></div></div>
+              ${cornerHud}
+            </div>
+          </div>`;
+          const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
+          showAt(0, defaultSec);
+        } else {
+          stage.innerHTML = `
+          <div class="tv-scene tv-scene--promo-full">
+            <div class="tv-promofull__frame">
+              <div class="tv-promo-fallback">
+                <img src="${esc(site.logo || "assets/logo.svg")}" alt="">
+                <div class="tv-promo-fallback__name">${esc(site.name || "VADE")}</div>
+                <div class="tv-promo-fallback__tag">${esc(state.i18n.ui("availability.scenes.noPromoSlides"))}</div>
+              </div>
+              ${cornerHud}
+            </div>
+          </div>`;
+        }
+      },
+      destroy() {
+        stopTimer();
+        lastSig = "";
+        activeSlides = [];
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/stream.ts
+  function createStreamScene() {
+    let renderedEmbedUrl = "";
+    const buildHudHtml = (state) => {
+      const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+      const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+      const pills = groups.map((g) => {
+        const val = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
+        return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${hasPcs && g.free > 0 ? " is-avail" : ""}"><b>${esc(g.label)}:</b> <span>${val}</span></span>`;
+      }).join("");
+      return `
+      <div class="tv-stream__hud-left">
+        <span class="tv-stream__live-badge">LIVE</span>
+        <span class="tv-stream__hud-title">${esc(state.scene.name || state.i18n.ui("availability.scenes.liveStreamTitle"))}</span>
+      </div>
+      <div class="tv-stream__hud-zones">${pills}</div>
+      <div class="tv-clock tv-clock--sm">${esc(state.i18n.formatClubTime(state.now))}</div>`;
+    };
+    return {
+      type: "stream",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const rawUrl = (state.scene.options?.streamUrl || state.siteContent?.liveStream?.url || "").trim();
+        const parentHost = typeof location !== "undefined" && location.hostname ? location.hostname : "localhost";
+        const muted = state.scene.options?.muted !== false;
+        const embed = resolveClubStreamEmbedUrl(rawUrl, parentHost, muted);
+        const nextUrl = embed ? embed.embedUrl : "";
+        if (nextUrl && nextUrl === renderedEmbedUrl && stage.querySelector("iframe.tv-stream__frame")) {
+          const hudEl = stage.querySelector("#tvStreamHud");
+          if (hudEl) hudEl.innerHTML = buildHudHtml(state);
+          return;
+        }
+        renderedEmbedUrl = nextUrl;
+        const site = state.siteCfg.site ?? {};
+        if (embed) {
+          stage.innerHTML = `
+          <div class="tv-scene tv-scene--stream">
+            <div class="tv-stream__viewport">
+              <iframe
+                class="tv-stream__frame"
+                src="${esc(embed.embedUrl)}"
+                title="${esc(state.scene.name || "Live Stream")}"
+                allow="autoplay; fullscreen; picture-in-picture"
+                allowfullscreen
+                referrerpolicy="strict-origin-when-cross-origin"
+              ></iframe>
+              <div class="tv-stream__hud" id="tvStreamHud">${buildHudHtml(state)}</div>
+            </div>
+          </div>`;
+        } else {
+          stage.innerHTML = `
+          <div class="tv-scene tv-scene--stream">
+            <div class="tv-stream__empty">
+              <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="72" height="72">
+              <h2 class="tv-stream__empty-title">${esc(state.i18n.ui("availability.scenes.liveStreamTitle"))}</h2>
+              <p class="tv-stream__empty-desc">${esc(state.i18n.ui("availability.scenes.noActiveStream"))}</p>
+            </div>
+            <div class="tv-stream__hud" id="tvStreamHud">${buildHudHtml(state)}</div>
+          </div>`;
+        }
+      },
+      destroy() {
+        renderedEmbedUrl = "";
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/index.ts
+  var VALID_TYPES = /* @__PURE__ */ new Set([
+    "map_promo",
+    "map_only",
+    "promo_full",
+    "prices",
+    "stream",
+    "announcement",
+    "night"
+  ]);
+  function createSceneModules() {
+    return {
+      map_promo: createMapPromoScene(),
+      map_only: createMapOnlyScene(),
+      promo_full: createPromoFullScene(),
+      prices: createPricesScene(),
+      stream: createStreamScene(),
+      announcement: createAnnouncementScene(),
+      night: createNightScene()
+    };
+  }
+  function resolveActiveScene(cfg, screenId, previewSceneId = null) {
+    const rawScenes = Array.isArray(cfg.scenes) ? cfg.scenes : [];
+    const validScenes = rawScenes.filter(
+      (sc) => Boolean(sc && typeof sc.id === "string" && VALID_TYPES.has(sc.type))
+    );
+    const scenes = validScenes.length ? validScenes : [{ id: "map_promo", name: "Map + Promo", type: "map_promo" }];
+    if (previewSceneId) {
+      const byId = scenes.find((s) => s.id === previewSceneId);
+      if (byId) return byId;
+      if (VALID_TYPES.has(previewSceneId)) {
+        const byType = scenes.find((s) => s.type === previewSceneId);
+        if (byType) return byType;
+        return { id: previewSceneId, name: previewSceneId, type: previewSceneId };
+      }
+    }
+    const screens = Array.isArray(cfg.screens) ? cfg.screens : [];
+    const screenRec = screens.find((scr) => scr && scr.id === screenId);
+    if (screenRec?.sceneId) {
+      const matched = scenes.find((s) => s.id === screenRec.sceneId);
+      if (matched) return matched;
+    }
+    return scenes[0];
+  }
+
   // src/tv.ts
   (() => {
     "use strict";
@@ -552,43 +1552,48 @@
     const QR = win.VADE_QR;
     const site = siteCfg.site ?? {};
     const screenId = resolveScreenId(location.search);
+    const previewSceneId = resolvePreviewSceneId(location.search);
     const i18n = createI18n(siteCfg, location.search);
     const mapRenderer = createMapRenderer(kioskCfg.layoutUrl, win.VADE_CLUB_MAP);
-    const SAFE_RASTER_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
-    const SAFE_LAN_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
-    const SAFE_RASTER_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
-    const SAFE_LAN_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png|svg)$/i;
-    const SAFE_MEDIA_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png|mp4|webm)$/i;
-    const SAFE_MEDIA_IMG_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png)$/i;
-    const SAFE_BG_LOCAL_ASSET_RE = /^(?:\/tv-assets\/[a-f0-9]{16}|\/media\/[a-f0-9]{16,64}|(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+)\.(?:webp|jpg|jpeg|png)$/i;
-    const HEX_COLOR_RE2 = /^#[0-9a-fA-F]{6}$/;
-    const INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+    const sceneModules = createSceneModules();
     const theme = siteCfg.theme ?? {};
     const rootStyle = document.documentElement.style;
     if (theme.accent) rootStyle.setProperty("--accent", theme.accent);
     if (theme.accentDeep) rootStyle.setProperty("--accent-deep", theme.accentDeep);
     if (theme.accent2) rootStyle.setProperty("--accent-2", theme.accent2);
     const rootEl = document.getElementById("tvRoot");
-    const logoEl = document.getElementById("tvLogo");
-    const brandEl = document.getElementById("tvBrand");
-    const titleEl = document.getElementById("tvTitle");
-    const zonesEl = document.getElementById("tvZones");
-    const mapEl = document.getElementById("tvMap");
-    const legendEl = document.getElementById("tvLegend");
-    const clockEl = document.getElementById("tvClock");
+    const stageEl = document.getElementById("tvSceneStage");
     const reconnectEl = document.getElementById("tvReconnect");
     const reconnectTextEl = document.getElementById("tvReconnectText");
-    const updatedEl = document.getElementById("tvUpdated");
-    const rightEl = document.getElementById("tvRight");
-    const bannersEl = document.getElementById("tvBanners");
-    const qrRowEl = document.getElementById("tvQrRow");
     const identifyEl = document.getElementById("tvIdentify");
     const identifyIdEl = document.getElementById("tvIdentifyId");
     const identifyMetaEl = document.getElementById("tvIdentifyMeta");
     let mapLabels = {};
     let lastData = null;
-    let lastTvConfig = null;
+    let lastTvConfig = {
+      schemaVersion: 3,
+      updatedAt: 0,
+      slides: [],
+      qrCards: [],
+      scenes: [{ id: "map_promo", name: "Map + Promo", type: "map_promo" }],
+      screens: []
+    };
+    let lastSiteContent = null;
+    let activeSceneType = null;
     let identifyTimer = null;
+    function applyStaticLocaleTexts() {
+      document.documentElement.lang = i18n.getLang();
+      if (reconnectTextEl) reconnectTextEl.textContent = i18n.ui("availability.tv.reconnecting");
+      document.title = `${site.fullName || site.name || "VADE"} \u2014 ${i18n.ui("availability.tv.title")}`;
+      mapLabels = {
+        entrance: i18n.ui("availability.map.entrance"),
+        admin: i18n.ui("availability.map.admin"),
+        wc: i18n.ui("availability.map.wc"),
+        regular: i18n.ui("availability.map.regular"),
+        stream: i18n.ui("availability.map.stream"),
+        mapAria: i18n.ui("availability.map.label")
+      };
+    }
     function getScreenDimensions() {
       const scr = win.screen;
       const rawW = Number(win.innerWidth || scr?.width || 0);
@@ -604,7 +1609,7 @@
       }
       identifyIdEl.textContent = screenId;
       if (identifyMetaEl) {
-        const configuredName = explicitName.trim() || (Array.isArray(lastTvConfig?.screens) ? lastTvConfig.screens.find((s) => s && s.id === screenId)?.name || "" : "");
+        const configuredName = explicitName.trim() || (Array.isArray(lastTvConfig.screens) ? lastTvConfig.screens.find((s) => s && s.id === screenId)?.name || "" : "");
         const { width, height } = getScreenDimensions();
         const resLabel = width > 0 && height > 0 ? `${width}\xD7${height}` : "";
         identifyMetaEl.textContent = [configuredName, resLabel].filter(Boolean).join(" \xB7 ");
@@ -616,301 +1621,61 @@
         if (identifyEl) identifyEl.hidden = true;
       }, ms);
     }
-    function applyStaticLocaleTexts() {
-      document.documentElement.lang = i18n.getLang();
-      if (logoEl && site.logo) logoEl.src = site.logo;
-      if (brandEl) brandEl.textContent = site.name || "VADE";
-      if (titleEl) titleEl.textContent = i18n.ui("availability.tv.title");
-      if (reconnectTextEl) reconnectTextEl.textContent = i18n.ui("availability.tv.reconnecting");
-      document.title = `${site.fullName || site.name || "VADE"} \u2014 ${i18n.ui("availability.tv.title")}`;
-      if (legendEl) {
-        legendEl.innerHTML = [
-          { cls: "free", label: i18n.ui("availability.state.free") },
-          { cls: "busy", label: i18n.ui("availability.state.busy") },
-          { cls: "maint", label: i18n.ui("availability.state.maintenance") },
-          { cls: "off", label: i18n.ui("availability.state.offline") }
-        ].map(
-          (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
-        ).join("");
-      }
-      mapLabels = {
-        entrance: i18n.ui("availability.map.entrance"),
-        admin: i18n.ui("availability.map.admin"),
-        wc: i18n.ui("availability.map.wc"),
-        regular: i18n.ui("availability.map.regular"),
-        stream: i18n.ui("availability.map.stream"),
-        mapAria: i18n.ui("availability.map.label")
-      };
+    function triggerEnterTransition(el) {
+      if (!el || !el.classList) return;
+      el.classList.remove("tv-scene-enter");
+      void el.offsetWidth;
+      el.classList.add("tv-scene-enter");
     }
-    function updateClock() {
-      if (clockEl) clockEl.textContent = i18n.formatClubTime(/* @__PURE__ */ new Date());
-    }
-    function parseUpdatedDate(updated) {
-      if (typeof updated === "number" && Number.isFinite(updated) && updated > 0) {
-        return new Date(updated > 1e11 ? updated : updated * 1e3);
-      }
-      if (typeof updated === "string" && updated.trim()) {
-        const ms = Date.parse(updated);
-        if (!Number.isNaN(ms)) return new Date(ms);
-      }
-      return null;
-    }
-    function renderZones(data) {
-      if (!zonesEl) return;
-      if (!data || !Array.isArray(data.pcs) || !data.pcs.length) {
-        zonesEl.innerHTML = [
-          { key: "Standard", total: 20, stream: false },
-          { key: "Streamer", total: 2, stream: true }
-        ].map(
-          (z) => `<span class="tv-zpill${z.stream ? " tv-zpill--stream" : ""}"><b>${esc(i18n.zoneTitle(z.key))}:</b> <span>\u2014/${z.total}</span></span>`
-        ).join("");
-        return;
-      }
-      const groups = [];
-      for (const raw of data.pcs) {
-        const state = mapRenderer.normState(raw.state);
-        const key = raw.zone || "";
-        let group = groups.find((g) => g.key === key);
-        if (!group) {
-          group = { key, free: 0, total: 0 };
-          groups.push(group);
+    function renderCurrentScene() {
+      const scene = resolveActiveScene(lastTvConfig, screenId, previewSceneId);
+      const mod = sceneModules[scene.type] || sceneModules.map_promo;
+      if (activeSceneType !== mod.type) {
+        if (activeSceneType) {
+          sceneModules[activeSceneType]?.destroy?.();
         }
-        group.total += 1;
-        if (state === "free") group.free += 1;
+        activeSceneType = mod.type;
+        const isDefaultLayout = mod.type === "map_promo";
+        if (rootEl) rootEl.hidden = !isDefaultLayout;
+        if (stageEl) stageEl.hidden = isDefaultLayout;
+        triggerEnterTransition(isDefaultLayout ? rootEl : stageEl);
       }
-      zonesEl.innerHTML = groups.map((g) => {
-        const isStream = /stream/i.test(g.key);
-        const label = i18n.zoneTitle(g.key) || i18n.ui("availability.otherZone");
-        return `<span class="tv-zpill${isStream ? " tv-zpill--stream" : ""}${g.free > 0 ? " is-avail" : ""}"><b>${esc(label)}:</b> <span>${esc(g.free)}/${esc(g.total)}</span></span>`;
-      }).join("");
-    }
-    function renderMap(data) {
-      if (!mapEl) return;
-      const byNum = data ? mapRenderer.indexPcs(data.pcs) : /* @__PURE__ */ new Map();
-      mapEl.innerHTML = mapRenderer.renderSvg(byNum, {
-        interactive: false,
-        svgClass: "tv-map__svg",
-        labels: mapLabels
+      mod.render({
+        scene,
+        screenId,
+        cfg: lastTvConfig,
+        status: lastData,
+        siteContent: lastSiteContent,
+        now: /* @__PURE__ */ new Date(),
+        kioskCfg,
+        siteCfg,
+        i18n,
+        mapRenderer,
+        mapLabels,
+        qrApi: QR
       });
-    }
-    function renderUpdated(data) {
-      if (!updatedEl) return;
-      const updatedDate = data ? parseUpdatedDate(data.updated) : null;
-      if (!updatedDate) {
-        updatedEl.textContent = i18n.ui("availability.tv.loading");
-        return;
-      }
-      updatedEl.textContent = i18n.ui("availability.updated", { time: i18n.formatClubTime(updatedDate) });
-    }
-    function renderLeftAll(data) {
-      renderZones(data);
-      renderMap(data);
-      renderUpdated(data);
-    }
-    mapRenderer.onLayoutChange(() => renderMap(lastData));
-    let lastConfigSig = "";
-    let slideTimer = null;
-    let activeSlides = [];
-    let activeDefaultSec = 8;
-    let currentSlideIdx = 0;
-    function safeImgSrc(src) {
-      if (typeof src !== "string") return "";
-      const trimmed = src.trim();
-      if (kioskCfg.mode === "lan") {
-        return SAFE_LAN_DATA_RE.test(trimmed) || SAFE_LAN_LOCAL_RE.test(trimmed) || SAFE_MEDIA_RE.test(trimmed) ? trimmed : "";
-      }
-      return SAFE_RASTER_DATA_RE.test(trimmed) || SAFE_RASTER_LOCAL_RE.test(trimmed) || SAFE_MEDIA_RE.test(trimmed) ? trimmed : "";
-    }
-    function safeCardBgSrc(src) {
-      if (typeof src !== "string") return "";
-      const trimmed = src.trim();
-      if (!trimmed || trimmed.includes("..")) return "";
-      return SAFE_RASTER_DATA_RE.test(trimmed) || SAFE_BG_LOCAL_ASSET_RE.test(trimmed) || SAFE_MEDIA_IMG_RE.test(trimmed) ? trimmed : "";
-    }
-    function isWifiQrText(v) {
-      return typeof v === "string" && /^WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
-    }
-    function showSlideAt(idx) {
-      if (slideTimer !== null) {
-        clearTimeout(slideTimer);
-        slideTimer = null;
-      }
-      if (!bannersEl || !activeSlides.length) return;
-      currentSlideIdx = (idx % activeSlides.length + activeSlides.length) % activeSlides.length;
-      const slideNodes = bannersEl.querySelectorAll(".tv-slide");
-      slideNodes.forEach((el, i) => el.classList.toggle("is-active", i === currentSlideIdx));
-      const dotNodes = bannersEl.querySelectorAll(".tv-slide__dot");
-      dotNodes.forEach((el, i) => el.classList.toggle("is-active", i === currentSlideIdx));
-      const current = activeSlides[currentSlideIdx];
-      const sec = Math.min(30, Math.max(5, Number(current?.durationSec) || activeDefaultSec));
-      const bar = bannersEl.querySelector(".tv-slide__bar");
-      if (bar) {
-        bar.style.transition = "none";
-        bar.style.width = "0%";
-        void bar.offsetWidth;
-        if (activeSlides.length > 1) {
-          bar.style.transition = `width ${sec}s linear`;
-          bar.style.width = "100%";
-        } else {
-          bar.style.width = "100%";
-        }
-      }
-      if (activeSlides.length > 1) {
-        slideTimer = setTimeout(() => showSlideAt(currentSlideIdx + 1), sec * 1e3);
-      }
-    }
-    function resolveQrSrc(card) {
-      if (card.qrSource === "upload") {
-        return safeImgSrc(card.qrImageDataUrl);
-      }
-      if (card.qrText) {
-        if (QR && typeof QR.toDataUrl === "function") {
-          try {
-            return QR.toDataUrl(String(card.qrText));
-          } catch {
-            return "";
-          }
-        }
-        if (kioskCfg.mode === "lan") {
-          return `${kioskCfg.qrUrl}?text=${encodeURIComponent(String(card.qrText))}`;
-        }
-      }
-      return "";
-    }
-    function renderTvRight(cfg) {
-      if (!rootEl || !rightEl || !bannersEl || !qrRowEl) return;
-      if (slideTimer !== null) {
-        clearTimeout(slideTimer);
-        slideTimer = null;
-      }
-      const slides = (Array.isArray(cfg.slides) ? cfg.slides : []).filter(
-        (s) => Boolean(s && s.enabled !== false && safeImgSrc(s.imageDataUrl))
-      );
-      const rawCards = Array.isArray(cfg.qrCards) ? cfg.qrCards : [];
-      const cardsWithQr = [];
-      for (const c of rawCards) {
-        if (!c || c.enabled === false) continue;
-        const scope = c.scope || "both";
-        if (kioskCfg.mode === "lan" ? scope === "public" : scope === "lan" || isWifiQrText(c.qrText)) continue;
-        const qrSrc = resolveQrSrc(c);
-        if (!qrSrc) continue;
-        cardsWithQr.push({ card: c, qrSrc });
-        if (cardsWithQr.length >= 4) break;
-      }
-      if (!slides.length && !cardsWithQr.length) {
-        rightEl.hidden = true;
-        rootEl.classList.add("tv--map-only");
-        bannersEl.innerHTML = "";
-        qrRowEl.innerHTML = "";
-        return;
-      }
-      rootEl.classList.remove("tv--map-only");
-      rightEl.hidden = false;
-      activeSlides = slides;
-      activeDefaultSec = Math.min(30, Math.max(5, Number(cfg.defaultSlideDurationSec) || 8));
-      if (slides.length) {
-        const slidesHtml = slides.map((s, i) => {
-          const imgSrc = safeImgSrc(s.imageDataUrl);
-          const isVideoSlide = /\.(?:mp4|webm)$/i.test(imgSrc);
-          const withText = s.mode === "with_text" && (s.title || s.subtitle);
-          return `
-            <div class="tv-slide${i === 0 ? " is-active" : ""}">
-              ${isVideoSlide ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`}
-              ${withText ? `<div class="tv-slide__scrim">
-                      ${s.title ? `<h2 class="tv-slide__title">${esc(s.title)}</h2>` : ""}
-                      ${s.subtitle ? `<p class="tv-slide__sub">${esc(s.subtitle)}</p>` : ""}
-                    </div>` : ""}
-            </div>`;
-        }).join("");
-        const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
-        bannersEl.innerHTML = `${slidesHtml}${dotsHtml}<div class="tv-slide__bar-track"><div class="tv-slide__bar"></div></div>`;
-        showSlideAt(0);
-      } else {
-        bannersEl.innerHTML = `
-        <div class="tv-promo-fallback">
-          <img src="${esc(site.logo || "assets/logo.svg")}" alt="">
-          <div class="tv-promo-fallback__name">${esc(site.name || "VADE")}</div>
-          <div class="tv-promo-fallback__tag">${esc(i18n.t(site.tagline))}</div>
-        </div>`;
-      }
-      if (cardsWithQr.length) {
-        qrRowEl.hidden = false;
-        qrRowEl.style.setProperty("--qr-cols", String(cardsWithQr.length));
-        const cardMeta = cardsWithQr.map(({ card, qrSrc }) => {
-          const bgImg = card.bgType === "image" ? safeCardBgSrc(card.bgImageDataUrl) : "";
-          const rawBg = String(card.bgColor || "").trim();
-          const bgColor = HEX_COLOR_RE2.test(rawBg) ? rawBg : "#161b26";
-          const rawAccent = String(card.accentColor || "").trim();
-          const accentColor = HEX_COLOR_RE2.test(rawAccent) ? rawAccent : bgColor;
-          return { card, qrSrc, bgImg, bgColor, accentColor };
-        });
-        qrRowEl.innerHTML = cardMeta.map(({ card, qrSrc, bgImg }) => {
-          return `
-            <div class="tv-qr-card${bgImg ? " tv-qr-card--has-bg" : ""}">
-              <div class="tv-qr-card__box">
-                ${qrSrc ? `<img src="${esc(qrSrc)}" alt="${esc(card.label || "QR")}">` : ""}
-              </div>
-              <div class="tv-qr-card__text">
-                <div class="tv-qr-card__label">${esc(card.label || "")}</div>
-                ${card.sublabel ? `<div class="tv-qr-card__sub">${esc(card.sublabel)}</div>` : ""}
-              </div>
-            </div>`;
-        }).join("");
-        qrRowEl.querySelectorAll(".tv-qr-card").forEach((node, idx) => {
-          const meta = cardMeta[idx];
-          const el = node;
-          if (!meta) return;
-          el.style.setProperty("--tv-accent", meta.accentColor);
-          el.style.backgroundColor = meta.bgColor;
-          if (meta.accentColor !== "#161b26") el.style.borderColor = meta.accentColor;
-          if (meta.bgImg) el.style.backgroundImage = `url("${meta.bgImg}")`;
-        });
-      } else {
-        qrRowEl.hidden = true;
-        qrRowEl.innerHTML = "";
-      }
     }
     function applyTvConfig(cfg) {
       if (!cfg || typeof cfg !== "object") return;
       lastTvConfig = cfg;
       if (i18n.setLangFromConfig(cfg.lang)) {
         applyStaticLocaleTexts();
-        updateClock();
-        renderLeftAll(lastData);
       }
-      const refSig = (v) => {
-        const s = typeof v === "string" ? v : "";
-        return s.length <= 48 ? s : `${s.length}:${s.slice(0, 24)}:${s.slice(-16)}`;
-      };
-      const sig = JSON.stringify({
-        schemaVersion: cfg.schemaVersion,
-        updatedAt: cfg.updatedAt,
-        lang: cfg.lang,
-        dur: cfg.defaultSlideDurationSec,
-        slides: (cfg.slides || []).map(
-          (s) => `${s.id}:${s.enabled}:${s.mode}:${s.title}:${s.subtitle}:${s.durationSec}:${refSig(s.imageDataUrl)}`
-        ),
-        cards: (cfg.qrCards || []).map(
-          (c) => `${c.id}:${c.enabled}:${c.scope || "both"}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${c.accentColor || ""}:${refSig(c.qrImageDataUrl)}:${refSig(c.bgImageDataUrl)}`
-        )
-      });
-      if (sig === lastConfigSig) return;
-      lastConfigSig = sig;
-      renderTvRight(cfg);
+      renderCurrentScene();
     }
     applyStaticLocaleTexts();
-    updateClock();
-    renderLeftAll(null);
+    renderCurrentScene();
+    mapRenderer.onLayoutChange(() => renderCurrentScene());
     let inflight = false;
     async function pollStatus() {
       if (inflight) return;
       inflight = true;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.max(4e3, kioskCfg.pollIntervalMs - 1e3));
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), Math.max(4e3, kioskCfg.pollIntervalMs - 1e3)) : null;
       try {
         const res = await fetch(kioskCfg.statusUrl, {
           cache: "no-store",
-          signal: controller.signal,
+          ...controller ? { signal: controller.signal } : {},
           headers: { Accept: "application/json" }
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -918,12 +1683,12 @@
         if (!data || !Array.isArray(data.pcs)) throw new Error("bad payload");
         lastData = data;
         if (reconnectEl) reconnectEl.hidden = true;
-        renderLeftAll(lastData);
+        renderCurrentScene();
       } catch (err) {
         if (siteCfg.debug) console.warn("[VADE TV] status:", err);
         if (reconnectEl) reconnectEl.hidden = false;
       } finally {
-        clearTimeout(timer);
+        if (timer !== null) clearTimeout(timer);
         inflight = false;
       }
     }
@@ -948,6 +1713,45 @@
       } finally {
         if (timer !== null) clearTimeout(timer);
         configInflight = false;
+      }
+    }
+    let contentInflight = false;
+    async function pollSiteContent() {
+      if (contentInflight) return;
+      contentInflight = true;
+      const fetchJson = async (url) => {
+        try {
+          const res = await fetch(url, { cache: "no-store", headers: { Accept: "application/json" } });
+          if (!res.ok) return null;
+          const parsed = await res.json();
+          if (!parsed || typeof parsed !== "object") return null;
+          return parsed.content && typeof parsed.content === "object" ? parsed.content : parsed;
+        } catch {
+          return null;
+        }
+      };
+      try {
+        let next = null;
+        if (kioskCfg.mode === "site") {
+          const [defaults, overlay] = await Promise.all([
+            fetchJson(kioskCfg.contentDefaultUrl),
+            fetchJson(kioskCfg.contentUrl)
+          ]);
+          if (defaults || overlay) {
+            next = {
+              ...defaults ?? {},
+              ...overlay ?? {}
+            };
+          }
+        } else {
+          next = await fetchJson(kioskCfg.contentUrl);
+        }
+        if (next) {
+          lastSiteContent = next;
+          renderCurrentScene();
+        }
+      } finally {
+        contentInflight = false;
       }
     }
     let activeEventSource = null;
@@ -1062,7 +1866,7 @@
           if (!data || !Array.isArray(data.pcs)) return;
           lastData = data;
           if (reconnectEl) reconnectEl.hidden = true;
-          renderLeftAll(lastData);
+          renderCurrentScene();
         } catch {
         }
       });
@@ -1071,6 +1875,16 @@
           const cfg = JSON.parse(ev.data);
           if (reconnectEl) reconnectEl.hidden = true;
           applyTvConfig(cfg);
+        } catch {
+        }
+      });
+      es.addEventListener("content", (ev) => {
+        try {
+          const content = JSON.parse(ev.data);
+          if (content && typeof content === "object") {
+            lastSiteContent = content;
+            renderCurrentScene();
+          }
         } catch {
         }
       });
@@ -1103,6 +1917,7 @@
     }
     void pollStatus();
     void pollTvConfig();
+    void pollSiteContent();
     if (kioskCfg.mode === "lan") {
       connectLanEvents();
       setInterval(() => void pollStatus(), kioskCfg.pollIntervalMs);
@@ -1110,9 +1925,10 @@
       void sendSiteHeartbeat();
       setInterval(() => void pollStatus(), kioskCfg.pollIntervalMs);
       setInterval(() => void pollTvConfig(), kioskCfg.configPollIntervalMs);
+      setInterval(() => void pollSiteContent(), 6e4);
       setInterval(() => void sendSiteHeartbeat(), kioskCfg.heartbeatIntervalMs);
     }
-    setInterval(updateClock, 5e3);
+    setInterval(renderCurrentScene, 5e3);
     const bootMs = Date.now();
     setInterval(() => {
       if (Date.now() - bootMs < 12e4) return;
@@ -1137,6 +1953,7 @@
         void acquireWakeLock();
         void pollStatus();
         void pollTvConfig();
+        void pollSiteContent();
       }
     });
   })();

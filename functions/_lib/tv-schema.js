@@ -78,15 +78,25 @@ function sanitizeTimestampIso(v) {
 }
 
 // packages/protocol/src/tv.ts
-var TV_SCHEMA_VERSION = 2;
-var SUPPORTED_TV_SCHEMA_VERSIONS = [1, 2];
+var TV_SCHEMA_VERSION = 3;
+var SUPPORTED_TV_SCHEMA_VERSIONS = [1, 2, 3];
 var DEFAULT_TV_SCREEN_ID = "default";
 var DEFAULT_TV_SCENE_ID = "map_promo";
 var TV_SCREEN_ID_RE = /^[a-zA-Z0-9-]{1,32}$/;
+var TV_SCENE_TYPES = [
+  "map_promo",
+  "map_only",
+  "promo_full",
+  "prices",
+  "stream",
+  "announcement",
+  "night"
+];
 var TV_LIMITS = {
   maxSlides: 8,
   maxQrCards: 4,
   maxScreens: 64,
+  maxScenes: 24,
   minDurationSec: 5,
   maxDurationSec: 30,
   defaultDurationSec: 8,
@@ -156,6 +166,79 @@ function cleanUniqueId(raw, used, prefix) {
   used.add(id);
   return id;
 }
+var SLIDE_TAG_RE = /^[a-z0-9_-]{1,24}$/;
+var TWITCH_HOSTS = /* @__PURE__ */ new Set(["twitch.tv", "www.twitch.tv", "m.twitch.tv", "player.twitch.tv"]);
+var YOUTUBE_HOSTS = /* @__PURE__ */ new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtube-nocookie.com"]);
+var TWITCH_CHANNEL_RE = /^[a-zA-Z0-9_]{1,32}$/;
+var YOUTUBE_VIDEO_RE = /^[a-zA-Z0-9_-]{11}$/;
+function cleanSlideTag(raw) {
+  if (typeof raw !== "string") return "";
+  const clean = raw.replace(INVISIBLE_FORMAT_RE, "").trim().toLowerCase();
+  return SLIDE_TAG_RE.test(clean) ? clean : "";
+}
+function sanitizeSlideTags(raw) {
+  if (!Array.isArray(raw)) return void 0;
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (out.length >= 8) break;
+    const tag = cleanSlideTag(item);
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+  }
+  return out.length > 0 ? out : void 0;
+}
+function resolveStreamEmbedUrl(rawUrl, parentHost = "localhost", muted = true) {
+  if (typeof rawUrl !== "string") return null;
+  const cleaned = rawUrl.replace(INVISIBLE_FORMAT_RE, "").trim();
+  if (!cleaned || cleaned.length > 300) return null;
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (TWITCH_HOSTS.has(host)) {
+    let channel = "";
+    if (host === "player.twitch.tv") {
+      channel = (parsed.searchParams.get("channel") ?? "").trim();
+    } else {
+      const segs = parsed.pathname.split("/").filter(Boolean);
+      if (segs.length === 1) channel = segs[0] ?? "";
+    }
+    if (!TWITCH_CHANNEL_RE.test(channel)) return null;
+    const safeParent = /^[a-zA-Z0-9.-]{1,128}$/.test(parentHost) ? parentHost : "localhost";
+    const embedUrl = `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(safeParent)}&muted=${muted ? "true" : "false"}&autoplay=true`;
+    return { provider: "twitch", embedUrl, label: `twitch.tv/${channel}` };
+  }
+  if (YOUTUBE_HOSTS.has(host)) {
+    let videoId = "";
+    if (host === "youtu.be") {
+      videoId = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+    } else {
+      const segs = parsed.pathname.split("/").filter(Boolean);
+      if (parsed.pathname === "/watch") {
+        videoId = parsed.searchParams.get("v") ?? "";
+      } else if ((segs[0] === "embed" || segs[0] === "live") && segs[1]) {
+        videoId = segs[1];
+      }
+    }
+    if (!YOUTUBE_VIDEO_RE.test(videoId)) return null;
+    const embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=${muted ? "1" : "0"}&rel=0&modestbranding=1`;
+    return { provider: "youtube", embedUrl, label: `youtube.com/watch?v=${videoId}` };
+  }
+  return null;
+}
+function sanitizeTvStreamUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.replace(INVISIBLE_FORMAT_RE, "").trim();
+  if (!cleaned || cleaned.length > 300) return "";
+  if (!resolveStreamEmbedUrl(cleaned)) return "";
+  return new URL(cleaned).toString();
+}
 function sanitizeSlides(rawSlides, defaultSlideDurationSec, isValidImage) {
   const slideIds = /* @__PURE__ */ new Set();
   const slides = [];
@@ -170,6 +253,7 @@ function sanitizeSlides(rawSlides, defaultSlideDurationSec, isValidImage) {
     const durationSec = s.durationSec != null && s.durationSec !== "" ? clampInt(s.durationSec, TV_LIMITS.minDurationSec, TV_LIMITS.maxDurationSec, defaultSlideDurationSec) : void 0;
     const startAt = sanitizeTimestampIso(s.startAt);
     const endAt = sanitizeTimestampIso(s.endAt);
+    const tags = sanitizeSlideTags(s.tags);
     slides.push({
       id: cleanUniqueId(s.id, slideIds, "slide"),
       enabled: s.enabled !== false,
@@ -179,7 +263,8 @@ function sanitizeSlides(rawSlides, defaultSlideDurationSec, isValidImage) {
       ...subtitle ? { subtitle } : {},
       ...durationSec !== void 0 ? { durationSec } : {},
       ...startAt !== null ? { startAt } : {},
-      ...endAt !== null ? { endAt } : {}
+      ...endAt !== null ? { endAt } : {},
+      ...tags ? { tags } : {}
     });
   }
   return slides;
@@ -227,7 +312,65 @@ function sanitizeTvScreenId(raw, fallback = DEFAULT_TV_SCREEN_ID) {
   const trimmed = raw.trim();
   return TV_SCREEN_ID_RE.test(trimmed) ? trimmed : fallback;
 }
-function sanitizeScreens(rawScreens) {
+function defaultTvScenes() {
+  return [{ id: DEFAULT_TV_SCENE_ID, name: "Map + Promo", type: "map_promo" }];
+}
+function sanitizeSceneOptions(type, rawOpts) {
+  if (!rawOpts || typeof rawOpts !== "object" || Array.isArray(rawOpts)) return void 0;
+  const src = rawOpts;
+  const out = {};
+  if (type === "stream") {
+    const streamUrl = sanitizeTvStreamUrl(src.streamUrl);
+    if (streamUrl) out.streamUrl = streamUrl;
+    if (typeof src.muted === "boolean") out.muted = src.muted;
+  } else if (type === "announcement") {
+    const title = typeof src.title === "string" ? src.title.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 120) : "";
+    const body = typeof src.body === "string" ? src.body.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 600) : "";
+    const severity = src.severity === "info" || src.severity === "warn" || src.severity === "urgent" ? src.severity : void 0;
+    if (title) out.title = title;
+    if (body) out.body = body;
+    if (severity) out.severity = severity;
+  } else if (type === "night") {
+    if (src.dimOpacity != null && src.dimOpacity !== "") {
+      const dim = Number(src.dimOpacity);
+      if (Number.isFinite(dim)) {
+        out.dimOpacity = Math.round(Math.min(0.9, Math.max(0, dim)) * 100) / 100;
+      }
+    }
+    const slideTag = cleanSlideTag(src.slideTag);
+    if (slideTag) out.slideTag = slideTag;
+  } else if (type === "prices") {
+    if (typeof src.showPackages === "boolean") out.showPackages = src.showPackages;
+  } else if (type === "promo_full") {
+    if (typeof src.showClock === "boolean") out.showClock = src.showClock;
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
+function sanitizeScenes(rawScenes) {
+  if (!Array.isArray(rawScenes) || rawScenes.length === 0) return defaultTvScenes();
+  const usedIds = /* @__PURE__ */ new Set();
+  const scenes = [];
+  for (const item of rawScenes) {
+    if (scenes.length >= TV_LIMITS.maxScenes) break;
+    if (!item || typeof item !== "object") continue;
+    const rec = item;
+    const rawType = rec.type;
+    if (typeof rawType !== "string" || !TV_SCENE_TYPES.includes(rawType)) continue;
+    const type = rawType;
+    const id = cleanUniqueId(rec.id, usedIds, type).slice(0, 32);
+    const nameRaw = typeof rec.name === "string" ? rec.name.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 60) : "";
+    const name = nameRaw || id;
+    const options = sanitizeSceneOptions(type, rec.options);
+    scenes.push({
+      id,
+      name,
+      type,
+      ...options ? { options } : {}
+    });
+  }
+  return scenes.length > 0 ? scenes : defaultTvScenes();
+}
+function sanitizeScreens(rawScreens, validSceneIds, fallbackSceneId) {
   if (!Array.isArray(rawScreens)) return [];
   const used = /* @__PURE__ */ new Set();
   const screens = [];
@@ -240,10 +383,12 @@ function sanitizeScreens(rawScreens) {
     if (used.has(id)) continue;
     used.add(id);
     const name = typeof rec.name === "string" ? rec.name.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 60) : "";
+    const rawSceneId = typeof rec.sceneId === "string" ? rec.sceneId.trim() : "";
+    const sceneId = validSceneIds.has(rawSceneId) ? rawSceneId : fallbackSceneId;
     screens.push({
       id,
       name,
-      sceneId: DEFAULT_TV_SCENE_ID
+      sceneId
     });
   }
   return screens;
@@ -256,6 +401,7 @@ function defaultPublicTvConfig() {
     defaultSlideDurationSec: TV_LIMITS.defaultDurationSec,
     slides: [],
     qrCards: [],
+    scenes: defaultTvScenes(),
     screens: []
   };
 }
@@ -266,6 +412,16 @@ function validatePublicTvPayload(raw) {
   const src = raw;
   if (src.schemaVersion !== void 0 && (typeof src.schemaVersion !== "number" || !SUPPORTED_TV_SCHEMA_VERSIONS.includes(src.schemaVersion))) {
     return { code: "bad_schema_version", message: "Unsupported TV schema version", status: 400 };
+  }
+  for (const item of (Array.isArray(src.scenes) ? src.scenes : []).slice(0, TV_LIMITS.maxScenes)) {
+    if (!item || typeof item !== "object") continue;
+    const opts = item.options;
+    if (opts && typeof opts === "object") {
+      const streamUrl = opts.streamUrl;
+      if (typeof streamUrl === "string" && streamUrl.trim() && !sanitizeTvStreamUrl(streamUrl)) {
+        return { code: "bad_stream_url", message: "Unsupported stream URL", status: 400 };
+      }
+    }
   }
   for (const item of (Array.isArray(src.slides) ? src.slides : []).slice(0, 64)) {
     if (!item || typeof item !== "object") continue;
@@ -311,7 +467,10 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
     Array.isArray(src.qrCards) ? src.qrCards : [],
     { isValidImage: isSafePublicTvCardImageRef, publicOnly: true }
   );
-  const screens = sanitizeScreens(src.screens);
+  const scenes = sanitizeScenes(src.scenes);
+  const validSceneIds = new Set(scenes.map((s) => s.id));
+  const fallbackSceneId = scenes[0]?.id ?? DEFAULT_TV_SCENE_ID;
+  const screens = sanitizeScreens(src.screens, validSceneIds, fallbackSceneId);
   return {
     schemaVersion: TV_SCHEMA_VERSION,
     updatedAt,
@@ -319,6 +478,7 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
     defaultSlideDurationSec,
     slides,
     qrCards,
+    scenes,
     screens
   };
 }
@@ -328,15 +488,20 @@ export {
   SUPPORTED_TV_SCHEMA_VERSIONS,
   TV_LIMITS,
   TV_PUBLIC_MAX_BODY_BYTES,
+  TV_SCENE_TYPES,
   TV_SCHEMA_VERSION,
   TV_SCREEN_ID_RE,
   defaultPublicTvConfig,
+  defaultTvScenes,
   isSafePublicTvImageRef,
   isSafeQrText,
   isValidTvScreenId,
   isWifiQrText,
+  resolveStreamEmbedUrl,
   sanitizePublicTvConfig,
   sanitizeQrText,
+  sanitizeScenes,
   sanitizeTvScreenId,
+  sanitizeTvStreamUrl,
   validatePublicTvPayload
 };
