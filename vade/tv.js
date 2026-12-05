@@ -1,6 +1,23 @@
 "use strict";
 (() => {
   // src/config.ts
+  var KIOSK_VERSION = "0.1.0";
+  var DEFAULT_SCREEN_ID = "default";
+  var SCREEN_ID_RE = /^[a-zA-Z0-9-]{1,32}$/;
+  function sanitizeScreenId(raw) {
+    if (typeof raw !== "string") return DEFAULT_SCREEN_ID;
+    const trimmed = raw.trim();
+    return SCREEN_ID_RE.test(trimmed) ? trimmed : DEFAULT_SCREEN_ID;
+  }
+  function resolveScreenId(search) {
+    if (!search) return DEFAULT_SCREEN_ID;
+    try {
+      const params = new URLSearchParams(search);
+      return sanitizeScreenId(params.get("screen"));
+    } catch {
+      return DEFAULT_SCREEN_ID;
+    }
+  }
   function nonEmptyUrl(value, fallback) {
     return typeof value === "string" && value.trim() ? value.trim() : fallback;
   }
@@ -15,18 +32,24 @@
     const configUrl = nonEmptyUrl(raw.configUrl, "/api/tv-config");
     const layoutUrl = nonEmptyUrl(raw.layoutUrl, "/api/map-layout");
     const eventsUrl = nonEmptyUrl(raw.eventsUrl, "/api/events");
+    const helloUrl = nonEmptyUrl(raw.helloUrl, "/api/tv-hello");
+    const heartbeatUrl = nonEmptyUrl(raw.heartbeatUrl, "/api/tv-heartbeat");
     const qrUrl = nonEmptyUrl(raw.qrUrl, "/api/qr");
     const pollIntervalMs = positiveMs(raw.pollIntervalMs, mode === "lan" ? 15e3 : 3e4);
     const configPollIntervalMs = positiveMs(raw.configPollIntervalMs, 3e4);
+    const heartbeatIntervalMs = positiveMs(raw.heartbeatIntervalMs, 6e4);
     return {
       mode,
       statusUrl,
       configUrl,
       layoutUrl,
       eventsUrl,
+      helloUrl,
+      heartbeatUrl,
       qrUrl,
       pollIntervalMs,
-      configPollIntervalMs
+      configPollIntervalMs,
+      heartbeatIntervalMs
     };
   }
 
@@ -528,6 +551,7 @@
     const siteCfg = win.VADE_CONFIG ?? {};
     const QR = win.VADE_QR;
     const site = siteCfg.site ?? {};
+    const screenId = resolveScreenId(location.search);
     const i18n = createI18n(siteCfg, location.search);
     const mapRenderer = createMapRenderer(kioskCfg.layoutUrl, win.VADE_CLUB_MAP);
     const SAFE_RASTER_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
@@ -558,8 +582,40 @@
     const rightEl = document.getElementById("tvRight");
     const bannersEl = document.getElementById("tvBanners");
     const qrRowEl = document.getElementById("tvQrRow");
+    const identifyEl = document.getElementById("tvIdentify");
+    const identifyIdEl = document.getElementById("tvIdentifyId");
+    const identifyMetaEl = document.getElementById("tvIdentifyMeta");
     let mapLabels = {};
     let lastData = null;
+    let lastTvConfig = null;
+    let identifyTimer = null;
+    function getScreenDimensions() {
+      const scr = win.screen;
+      const rawW = Number(win.innerWidth || scr?.width || 0);
+      const rawH = Number(win.innerHeight || scr?.height || 0);
+      const clampDim = (n) => Number.isFinite(n) && n > 0 ? Math.min(16384, Math.round(n)) : 0;
+      return { width: clampDim(rawW), height: clampDim(rawH) };
+    }
+    function showIdentifyOverlay(durationMs = 1e4, explicitName = "") {
+      if (!identifyEl || !identifyIdEl) return;
+      if (identifyTimer !== null) {
+        clearTimeout(identifyTimer);
+        identifyTimer = null;
+      }
+      identifyIdEl.textContent = screenId;
+      if (identifyMetaEl) {
+        const configuredName = explicitName.trim() || (Array.isArray(lastTvConfig?.screens) ? lastTvConfig.screens.find((s) => s && s.id === screenId)?.name || "" : "");
+        const { width, height } = getScreenDimensions();
+        const resLabel = width > 0 && height > 0 ? `${width}\xD7${height}` : "";
+        identifyMetaEl.textContent = [configuredName, resLabel].filter(Boolean).join(" \xB7 ");
+      }
+      identifyEl.hidden = false;
+      const ms = Math.min(3e4, Math.max(1e3, Number(durationMs) || 1e4));
+      identifyTimer = setTimeout(() => {
+        identifyTimer = null;
+        if (identifyEl) identifyEl.hidden = true;
+      }, ms);
+    }
     function applyStaticLocaleTexts() {
       document.documentElement.lang = i18n.getLang();
       if (logoEl && site.logo) logoEl.src = site.logo;
@@ -816,6 +872,7 @@
     }
     function applyTvConfig(cfg) {
       if (!cfg || typeof cfg !== "object") return;
+      lastTvConfig = cfg;
       if (i18n.setLangFromConfig(cfg.lang)) {
         applyStaticLocaleTexts();
         updateClock();
@@ -902,6 +959,51 @@
         connectLanEvents();
       }, 5e3);
     }
+    function buildLanEventsUrl() {
+      const { width, height } = getScreenDimensions();
+      const params = [
+        `screen=${encodeURIComponent(screenId)}`,
+        `w=${encodeURIComponent(String(width))}`,
+        `h=${encodeURIComponent(String(height))}`,
+        `v=${encodeURIComponent(KIOSK_VERSION)}`
+      ].join("&");
+      return `${kioskCfg.eventsUrl}${kioskCfg.eventsUrl.includes("?") ? "&" : "?"}${params}`;
+    }
+    async function sendLanHello(clientId) {
+      const { width, height } = getScreenDimensions();
+      const userAgent = typeof navigator !== "undefined" && typeof navigator.userAgent === "string" ? navigator.userAgent.slice(0, 200) : "";
+      try {
+        await fetch(kioskCfg.helloUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...clientId ? { clientId } : {},
+            screen: screenId,
+            width,
+            height,
+            userAgent,
+            kioskVersion: KIOSK_VERSION
+          })
+        });
+      } catch {
+      }
+    }
+    async function sendSiteHeartbeat() {
+      if (kioskCfg.mode !== "site") return;
+      const { width, height } = getScreenDimensions();
+      try {
+        await fetch(kioskCfg.heartbeatUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            screen: screenId,
+            width,
+            height
+          })
+        });
+      } catch {
+      }
+    }
     function connectLanEvents() {
       if (typeof EventSource === "undefined") return;
       if (activeEventSource) {
@@ -911,14 +1013,32 @@
         }
         activeEventSource = null;
       }
-      const es = new EventSource(kioskCfg.eventsUrl);
+      const es = new EventSource(buildLanEventsUrl());
       activeEventSource = es;
+      let helloSent = false;
+      let fallbackHelloTimer = null;
+      const clearFallbackHello = () => {
+        if (fallbackHelloTimer !== null) {
+          clearTimeout(fallbackHelloTimer);
+          fallbackHelloTimer = null;
+        }
+      };
       es.onopen = () => {
         if (reconnectEl) reconnectEl.hidden = true;
+        if (!helloSent && fallbackHelloTimer === null) {
+          fallbackHelloTimer = setTimeout(() => {
+            fallbackHelloTimer = null;
+            if (!helloSent && activeEventSource === es) {
+              helloSent = true;
+              void sendLanHello();
+            }
+          }, 150);
+        }
       };
       es.onerror = () => {
         if (reconnectEl) reconnectEl.hidden = false;
         if (es.readyState === EventSource.CLOSED && activeEventSource === es) {
+          clearFallbackHello();
           try {
             es.close();
           } catch {
@@ -927,6 +1047,15 @@
           scheduleSseReconnect();
         }
       };
+      es.addEventListener("welcome", (ev) => {
+        try {
+          const d = JSON.parse(ev.data || "{}");
+          helloSent = true;
+          clearFallbackHello();
+          void sendLanHello(typeof d?.clientId === "string" ? d.clientId : void 0);
+        } catch {
+        }
+      });
       es.addEventListener("status", (ev) => {
         try {
           const data = JSON.parse(ev.data);
@@ -953,6 +1082,24 @@
         } catch {
         }
       });
+      es.addEventListener("reload", (ev) => {
+        try {
+          const payload = JSON.parse(ev.data || "{}");
+          if (!payload?.screen || payload.screen === "*" || payload.screen === screenId) {
+            if (typeof location?.reload === "function") location.reload();
+          }
+        } catch {
+        }
+      });
+      es.addEventListener("identify", (ev) => {
+        try {
+          const payload = JSON.parse(ev.data || "{}");
+          if (!payload?.screen || payload.screen === "*" || payload.screen === screenId) {
+            showIdentifyOverlay(payload?.durationMs, typeof payload?.name === "string" ? payload.name : "");
+          }
+        } catch {
+        }
+      });
     }
     void pollStatus();
     void pollTvConfig();
@@ -960,8 +1107,10 @@
       connectLanEvents();
       setInterval(() => void pollStatus(), kioskCfg.pollIntervalMs);
     } else {
+      void sendSiteHeartbeat();
       setInterval(() => void pollStatus(), kioskCfg.pollIntervalMs);
       setInterval(() => void pollTvConfig(), kioskCfg.configPollIntervalMs);
+      setInterval(() => void sendSiteHeartbeat(), kioskCfg.heartbeatIntervalMs);
     }
     setInterval(updateClock, 5e3);
     const bootMs = Date.now();

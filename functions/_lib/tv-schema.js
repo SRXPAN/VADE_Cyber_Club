@@ -80,9 +80,13 @@ function sanitizeTimestampIso(v) {
 // packages/protocol/src/tv.ts
 var TV_SCHEMA_VERSION = 2;
 var SUPPORTED_TV_SCHEMA_VERSIONS = [1, 2];
+var DEFAULT_TV_SCREEN_ID = "default";
+var DEFAULT_TV_SCENE_ID = "map_promo";
+var TV_SCREEN_ID_RE = /^[a-zA-Z0-9-]{1,32}$/;
 var TV_LIMITS = {
   maxSlides: 8,
   maxQrCards: 4,
+  maxScreens: 64,
   minDurationSec: 5,
   maxDurationSec: 30,
   defaultDurationSec: 8,
@@ -214,6 +218,36 @@ function sanitizeQrCards(rawCards, options) {
   }
   return qrCards;
 }
+function isValidTvScreenId(raw) {
+  if (typeof raw !== "string") return false;
+  return TV_SCREEN_ID_RE.test(raw.trim());
+}
+function sanitizeTvScreenId(raw, fallback = DEFAULT_TV_SCREEN_ID) {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  return TV_SCREEN_ID_RE.test(trimmed) ? trimmed : fallback;
+}
+function sanitizeScreens(rawScreens) {
+  if (!Array.isArray(rawScreens)) return [];
+  const used = /* @__PURE__ */ new Set();
+  const screens = [];
+  for (const item of rawScreens) {
+    if (screens.length >= TV_LIMITS.maxScreens) break;
+    if (!item || typeof item !== "object") continue;
+    const rec = item;
+    if (!isValidTvScreenId(rec.id)) continue;
+    const id = rec.id.trim();
+    if (used.has(id)) continue;
+    used.add(id);
+    const name = typeof rec.name === "string" ? rec.name.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 60) : "";
+    screens.push({
+      id,
+      name,
+      sceneId: DEFAULT_TV_SCENE_ID
+    });
+  }
+  return screens;
+}
 function defaultPublicTvConfig() {
   return {
     schemaVersion: TV_SCHEMA_VERSION,
@@ -221,7 +255,8 @@ function defaultPublicTvConfig() {
     lang: "pl",
     defaultSlideDurationSec: TV_LIMITS.defaultDurationSec,
     slides: [],
-    qrCards: []
+    qrCards: [],
+    screens: []
   };
 }
 function validatePublicTvPayload(raw) {
@@ -276,25 +311,32 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
     Array.isArray(src.qrCards) ? src.qrCards : [],
     { isValidImage: isSafePublicTvCardImageRef, publicOnly: true }
   );
+  const screens = sanitizeScreens(src.screens);
   return {
     schemaVersion: TV_SCHEMA_VERSION,
     updatedAt,
     lang,
     defaultSlideDurationSec,
     slides,
-    qrCards
+    qrCards,
+    screens
   };
 }
 export {
+  DEFAULT_TV_SCENE_ID,
+  DEFAULT_TV_SCREEN_ID,
   SUPPORTED_TV_SCHEMA_VERSIONS,
   TV_LIMITS,
   TV_PUBLIC_MAX_BODY_BYTES,
   TV_SCHEMA_VERSION,
+  TV_SCREEN_ID_RE,
   defaultPublicTvConfig,
   isSafePublicTvImageRef,
   isSafeQrText,
+  isValidTvScreenId,
   isWifiQrText,
   sanitizePublicTvConfig,
   sanitizeQrText,
+  sanitizeTvScreenId,
   validatePublicTvPayload
 };
