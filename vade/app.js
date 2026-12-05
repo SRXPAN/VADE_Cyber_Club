@@ -1057,10 +1057,23 @@
   const isMobileViewport = () => window.matchMedia("(max-width: 767px)").matches;
 
   const M = window.VADE_CLUB_MAP;
+  if (typeof M.onLayoutChange === "function") {
+    M.onLayoutChange(() => {
+      if (pcData) renderAvailability();
+    });
+  }
   const normPcState = (state) => M.normState(state);
   const extractPcNum = (pc) => M.extractNum(pc);
   const pcsOnline = () => (pcData ? pcData.pcs.filter((pc) => normPcState(pc.state) !== "offline") : []);
   const pcMapByNum = () => (pcData ? M.indexPcs(pcData.pcs) : new Map());
+  // Перший рендер карти чекає схему з /api/map-layout (не довше 1,5 с), щоб запасна схема не блимала й не зсувала обраний ПК
+  let mapLayoutGate = null;
+  const waitMapLayout = () => {
+    if (!mapLayoutGate) {
+      mapLayoutGate = typeof M.whenLayoutReady === "function" ? M.whenLayoutReady(1500).catch(() => {}) : Promise.resolve();
+    }
+    return mapLayoutGate;
+  };
 
   function bookingUrlForPc(pc) {
     const base = C.booking?.url || phoneHref;
@@ -1112,6 +1125,10 @@
         entrance: ui("availability.map.entrance"),
         admin: ui("availability.map.admin"),
         wc: ui("availability.map.wc"),
+        exit: ui("availability.map.exit"),
+        bar: ui("availability.map.bar"),
+        lounge: ui("availability.map.lounge"),
+        console: ui("availability.map.console"),
         regular: ui("availability.map.regular"),
         stream: ui("availability.map.stream"),
         mapAria: ui("availability.map.label"),
@@ -1413,6 +1430,7 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (!data || !Array.isArray(data.pcs)) throw new Error("bad data");
+      await waitMapLayout();
       pcData = data;
     } catch (err) {
       if (C.debug) console.warn("[VADE] /api/status:", err);

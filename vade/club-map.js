@@ -1,11 +1,13 @@
-/* VADE — спільний рендер інтерактивної 2D-карти залу (SVG на сітці 16×10).
-   Використовується на головній сторінці (app.js) та на TV-екрані клубу (tv.js),
-   щоб геометрія приміщення, стіни та позиції всіх 29 ПК завжди збігалися. */
+/* VADE — спільний рендер інтерактивної 2D-карти залу (SVG на сітці).
+   Використовується на головній сторінці (app.js) та на TV-екрані клубу (tv.js).
+   Якщо з /api/map-layout завантажено актуальну схему MapLayout v1 із Vade Launcher,
+   малює її динамічно; інакше використовує вбудовану запасну схему залу. */
 (() => {
   "use strict";
 
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ESC[ch]);
+  const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
   const CELL = 60;
   const cx = (gx) => gx * CELL + 30;
@@ -65,6 +67,10 @@
     { x0: 14, y0: 3, x1: 14, y1: 7, kind: "regular" },
   ];
 
+  let remoteLayout = null;
+  let lastLayoutSig = "";
+  const layoutListeners = new Set();
+
   function normState(state) {
     const s = String(state || "").toLowerCase();
     if (s === "occupied") return "busy";
@@ -89,13 +95,352 @@
     return map;
   }
 
-  function renderSvg(byNum, opts = {}) {
-    const map = byNum instanceof Map ? byNum : new Map();
+  function isValidLayout(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    if (raw.version !== 1) return false;
+    if (!Number.isInteger(raw.cols) || raw.cols < 6 || raw.cols > 64) return false;
+    if (!Number.isInteger(raw.rows) || raw.rows < 4 || raw.rows > 64) return false;
+    if (!Array.isArray(raw.pcs) || raw.pcs.length > 500) return false;
+    for (const p of raw.pcs) {
+      if (!p || typeof p !== "object") return false;
+      if (!Number.isInteger(p.id) || p.id < 1 || p.id > 99999 || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
+    }
+    if (raw.walls !== undefined && (!Array.isArray(raw.walls) || raw.walls.length > 2000)) return false;
+    if (raw.landmarks !== undefined && (!Array.isArray(raw.landmarks) || raw.landmarks.length > 200)) return false;
+    if (raw.labels !== undefined && (!Array.isArray(raw.labels) || raw.labels.length > 200)) return false;
+    if (raw.zones !== undefined && (!Array.isArray(raw.zones) || raw.zones.length > 50)) return false;
+    return true;
+  }
+
+  // Беремо лише потрібні для малювання поля (без id стін/орієнтирів/підписів/зон — сервер їх більше не віддає).
+  function normalizeRemoteLayout(raw) {
+    const str = (v) => (typeof v === "string" ? v : "");
+    return {
+      version: 1,
+      cols: raw.cols,
+      rows: raw.rows,
+      pcs: raw.pcs.map((p) => ({ id: p.id, x: p.x, y: p.y })),
+      walls: (raw.walls || [])
+        .filter((w) => w && Number.isFinite(w.x1) && Number.isFinite(w.y1) && Number.isFinite(w.x2) && Number.isFinite(w.y2))
+        .map((w) => ({ x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 })),
+      landmarks: (raw.landmarks || [])
+        .filter((m) => m && typeof m.kind === "string" && Number.isFinite(m.x) && Number.isFinite(m.y))
+        .map((m) => ({ kind: m.kind, x: m.x, y: m.y, rot: m.rot })),
+      labels: (raw.labels || [])
+        .filter((l) => l && typeof l.text === "string" && l.text.trim() && Number.isFinite(l.x) && Number.isFinite(l.y))
+        .map((l) => ({ text: l.text, x: l.x, y: l.y, zone: str(l.zone) })),
+      zones: (raw.zones || [])
+        .filter((z) => z && Number.isFinite(z.x) && Number.isFinite(z.y) && Number.isFinite(z.w) && Number.isFinite(z.h))
+        .map((z) => ({ name: str(z.name), x: z.x, y: z.y, w: z.w, h: z.h, color: str(z.color) })),
+    };
+  }
+
+  function notifyLayoutListeners() {
+    for (const cb of layoutListeners) {
+      try {
+        cb(remoteLayout);
+      } catch {
+        // Ігноруємо помилки підписників
+      }
+    }
+  }
+
+  function setLayout(raw) {
+    if (raw === null || raw === undefined) {
+      if (remoteLayout === null) return false;
+      remoteLayout = null;
+      lastLayoutSig = "";
+      notifyLayoutListeners();
+      return true;
+    }
+    if (!isValidLayout(raw)) return false;
+    const clean = normalizeRemoteLayout(raw);
+    const sig = JSON.stringify(clean);
+    if (sig === lastLayoutSig) return false;
+    remoteLayout = clean;
+    lastLayoutSig = sig;
+    notifyLayoutListeners();
+    return true;
+  }
+
+  function getLayout() {
+    return remoteLayout;
+  }
+
+  function onLayoutChange(cb) {
+    if (typeof cb !== "function") return () => {};
+    layoutListeners.add(cb);
+    return () => layoutListeners.delete(cb);
+  }
+
+  // layoutReady виконується, щойно перша спроба завантажити схему завершилась (успіхом чи ні)
+  // або будь-яка спроба успішно застосувала схему. Перший рендер карти чекає на нього (whenLayoutReady),
+  // щоб запасна схема не блимала й не "стрибала" під уже обраним ПК.
+  let resolveLayoutReady = () => {};
+  const layoutReady = new Promise((resolve) => {
+    resolveLayoutReady = () => resolve(remoteLayout);
+  });
+
+  function whenLayoutReady(maxWaitMs = 1500) {
+    const ms = Number.isFinite(maxWaitMs) && maxWaitMs >= 0 ? maxWaitMs : 1500;
+    return Promise.race([layoutReady, new Promise((resolve) => setTimeout(() => resolve(remoteLayout), ms))]);
+  }
+
+  // Відповідь з /api/map-layout: { ok, updatedAt, layout: MapLayout | null }.
+  // Повертає undefined, якщо відповідь некоректна (тоді це не "успішний" запит).
+  function pickLayout(data) {
+    if (!data || typeof data !== "object") return undefined;
+    if (data.layout === null) return null;
+    if (data.layout && typeof data.layout === "object") return isValidLayout(data.layout) ? data.layout : undefined;
+    // Стара плоска форма (могла лишитись в edge-кеші до 60 с після деплою)
+    if (data.version === 1 && isValidLayout(data)) return data;
+    return undefined;
+  }
+
+  let loadSeq = 0;
+  let appliedSeq = 0;
+
+  async function loadRemoteLayout(force = false) {
+    if (typeof fetch !== "function") {
+      resolveLayoutReady();
+      return false;
+    }
+    const seq = ++loadSeq;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    try {
+      const res = await fetch("/api/map-layout", {
+        cache: force ? "no-store" : "default",
+        headers: { Accept: "application/json" },
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!res || !res.ok || typeof res.json !== "function") return false;
+      const candidate = pickLayout(await res.json());
+      if (candidate === undefined) return false;
+      // Старішу успішну відповідь відкидаємо лише тоді, коли новіший запит уже УСПІШНО застосований
+      // (якщо новіший впав чи завис, хороший результат старішого не губиться).
+      if (seq < appliedSeq) return false;
+      appliedSeq = seq;
+      const changed = setLayout(candidate);
+      resolveLayoutReady();
+      return changed;
+    } catch {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function renderPcStation(slotNum, x, y, pc, isStream, opts) {
     const interactive = opts.interactive !== false;
     const selectedNum = opts.selectedNum ?? null;
+    const formatAria = typeof opts.formatAria === "function" ? opts.formatAria : null;
+    if (!pc) {
+      return `
+          <g class="map-pc-inactive" transform="translate(${x}, ${y})" aria-hidden="true">
+            <rect class="map-pc-inactive__screen" x="-22" y="-17" width="44" height="26" rx="5"/>
+            <text class="map-pc-inactive__num" x="0" y="-4" text-anchor="middle" dominant-baseline="central">${slotNum}</text>
+            <rect class="map-pc-inactive__neck" x="-4" y="9" width="8" height="3.5" rx="1"/>
+            <rect class="map-pc-inactive__led" x="-13" y="13.5" width="26" height="3.2" rx="1.6"/>
+          </g>`;
+    }
+    const state = normState(pc.state);
+    const isSelected = interactive && selectedNum === slotNum && state === "free";
+    const cls = `map-pc map-pc--${state}${isStream ? " map-pc--stream" : ""}${isSelected ? " is-selected" : ""}`;
+    if (!interactive) {
+      return `
+          <g class="${cls}" data-pc-num="${slotNum}" transform="translate(${x}, ${y})">
+            <rect class="map-pc__screen" x="-22" y="-17" width="44" height="26" rx="5"/>
+            <line class="map-pc__glint" x1="-16" y1="-13" x2="16" y2="-13"/>
+            <text class="map-pc__num" x="0" y="-3.5" text-anchor="middle" dominant-baseline="central">${slotNum}</text>
+            <rect class="map-pc__neck" x="-4" y="9" width="8" height="3.5" rx="1"/>
+            <rect class="map-pc__led" x="-14" y="13.5" width="28" height="3.5" rx="1.75"/>
+          </g>`;
+    }
+    const slotInfo = { num: slotNum, zone: pc.zone || (isStream ? "Streamer" : "Standard"), stream: isStream };
+    const aria = formatAria ? formatAria(pc, slotInfo, state) : `PC #${slotNum} · ${state}`;
+    return `
+        <g class="${cls}" data-pc-num="${slotNum}" transform="translate(${x}, ${y})" tabindex="0" role="button" aria-label="${esc(aria)}"${state === "free" ? ` aria-pressed="${isSelected}"` : ""}>
+          <rect class="map-pc__hit" x="-27" y="-23" width="54" height="46" rx="7"/>
+          <rect class="map-pc__ring" x="-25" y="-20" width="50" height="41" rx="7.5"/>
+          <rect class="map-pc__screen" x="-22" y="-17" width="44" height="26" rx="5"/>
+          <line class="map-pc__glint" x1="-16" y1="-13" x2="16" y2="-13"/>
+          <text class="map-pc__num" x="0" y="-3.5" text-anchor="middle" dominant-baseline="central">${slotNum}</text>
+          <rect class="map-pc__neck" x="-4" y="9" width="8" height="3.5" rx="1"/>
+          <rect class="map-pc__led" x="-14" y="13.5" width="28" height="3.5" rx="1.75"/>
+        </g>`;
+  }
+
+  function renderLandmark(m, labels) {
+    const mx = m.x * CELL;
+    const my = m.y * CELL;
+    const rot = m.rot === 90 || m.rot === 180 || m.rot === 270 ? m.rot : 0;
+    const rotAttr = rot ? ` transform="rotate(${rot})"` : "";
+    // Підписи орієнтирів лише з opts.labels (локалізовані в config.js → ui.availability.map); без підпису — лише іконка.
+    const caption = (key) => (typeof labels[key] === "string" ? labels[key] : "");
+
+    let glyph = "";
+    let textLabel = "";
+    let textAccent = false;
+
+    switch (m.kind) {
+      case "entrance":
+        glyph = `
+          <line x1="-20" y1="-18" x2="20" y2="-18" class="map-entrance-glow"/>
+          <path d="M 0 -12 V 9 M -7 2 L 0 9 L 7 2" class="map-entrance-arrow"/>`;
+        textLabel = caption("entrance");
+        textAccent = true;
+        break;
+      case "exit":
+        glyph = `
+          <rect x="-11" y="-13" width="14" height="20" rx="2" class="map-landmark__ico"/>
+          <path d="M 3 -3 H 15 M 11 -7 L 15 -3 L 11 1" class="map-entrance-arrow"/>`;
+        textLabel = caption("exit");
+        break;
+      case "reception":
+        glyph = `
+          <g class="map-landmark__ico">
+            <circle cx="0" cy="-9" r="4"/>
+            <path d="M -8 2 A 8 7 0 0 1 8 2"/>
+            <path d="M -12 4 H 12 M -9 4 V 10 M 9 4 V 10"/>
+          </g>`;
+        textLabel = caption("admin");
+        break;
+      case "wc":
+        glyph = `
+          <g class="map-landmark__ico">
+            <circle cx="-8" cy="-8" r="2.6"/>
+            <path d="M -11.5 5 V -1 A 3.5 3.5 0 0 1 -4.5 -1 V 5"/>
+            <line x1="0" y1="-10" x2="0" y2="6" stroke-opacity="0.4"/>
+            <circle cx="8" cy="-8" r="2.6"/>
+            <path d="M 4.5 5 L 6.3 -2.5 H 9.7 L 11.5 5"/>
+          </g>`;
+        textLabel = caption("wc");
+        break;
+      case "bar":
+        glyph = `
+          <g class="map-landmark__ico">
+            <path d="M -7 -6 H 7 L 5 9 H -5 Z"/>
+            <path d="M 0 -6 L 4 -13"/>
+          </g>`;
+        textLabel = caption("bar");
+        break;
+      case "sofa":
+        glyph = `
+          <g class="map-landmark__ico">
+            <rect x="-13" y="-6" width="26" height="12" rx="3"/>
+            <path d="M -10 -6 V -10 H 10 V -6 M -13 0 H 13"/>
+          </g>`;
+        textLabel = caption("lounge");
+        break;
+      case "console":
+        glyph = `
+          <g class="map-landmark__ico">
+            <rect x="-12" y="-7" width="24" height="14" rx="5"/>
+            <path d="M -7 -2 V 2 M -9 0 H -5"/>
+            <circle cx="6" cy="-1.5" r="1"/>
+            <circle cx="8.5" cy="1.5" r="1"/>
+          </g>`;
+        textLabel = caption("console");
+        break;
+      case "extinguisher":
+        glyph = `
+          <g class="map-extinguisher">
+            <rect x="-5" y="-5" width="10" height="16" rx="3"/>
+            <path d="M 0 -5 V -9 M -3 -9 H 4 M 2 -7 C 7 -7 8 -3 8 1"/>
+          </g>`;
+        break;
+      default:
+        // Невідомі види (зокрема 'server', який сервер і так не публікує) не малюємо
+        return "";
+    }
+
+    return `
+      <g class="map-landmark map-landmark--${esc(m.kind)}" transform="translate(${mx}, ${my})" aria-hidden="true">
+        <g${rotAttr}>${glyph}</g>
+        ${textLabel ? `<text x="0" y="22" text-anchor="middle" class="map-landmark__label${textAccent ? " map-landmark__label--accent" : ""}">${esc(textLabel)}</text>` : ""}
+      </g>`;
+  }
+
+  function renderDynamicSvg(layout, byNum, opts = {}) {
+    const interactive = opts.interactive !== false;
     const svgClass = opts.svgClass || "club-map__svg";
     const labels = opts.labels || {};
-    const formatAria = typeof opts.formatAria === "function" ? opts.formatAria : null;
+    const mapAria = labels.mapAria || "VADE hall map";
+
+    const W = layout.cols * CELL;
+    const H = layout.rows * CELL;
+    const viewBox = `-16 -16 ${W + 32} ${H + 32}`;
+
+    const zonesHtml = layout.zones
+      .map((z) => {
+        const rawColor = typeof z.color === "string" ? z.color.trim() : "";
+        const color = HEX_COLOR_RE.test(rawColor) ? rawColor.toLowerCase() : "#4f8cff";
+        const zx = z.x * CELL + 4;
+        const zy = z.y * CELL + 4;
+        const zw = Math.max(CELL - 8, z.w * CELL - 8);
+        const zh = Math.max(CELL - 8, z.h * CELL - 8);
+        return `
+          <g class="map-zbox map-zbox--dyn" aria-hidden="true">
+            <rect class="map-zbox__dyn-rect" x="${zx}" y="${zy}" width="${zw}" height="${zh}" rx="10" fill="${color}" fill-opacity="0.12" stroke="${color}" stroke-opacity="0.65" stroke-width="1.5"/>
+            ${z.name ? `<text class="map-zbox__dyn-label" x="${zx + 10}" y="${zy + 16}" fill="${color}">${esc(z.name)}</text>` : ""}
+          </g>`;
+      })
+      .join("");
+
+    const wallsHtml = layout.walls
+      .map(
+        (w) =>
+          `<line class="map-wall" x1="${w.x1 * CELL}" y1="${w.y1 * CELL}" x2="${w.x2 * CELL}" y2="${w.y2 * CELL}"/>`
+      )
+      .join("");
+
+    const labelsHtml = layout.labels
+      .map((l) => {
+        const isStream = /stream/i.test(l.zone || l.text || "");
+        return `<text class="map-dyn-label${isStream ? " map-dyn-label--stream" : ""}" x="${l.x * CELL}" y="${l.y * CELL}" text-anchor="middle" dominant-baseline="central">${esc(l.text)}</text>`;
+      })
+      .join("");
+
+    const landmarksHtml = layout.landmarks.map((m) => renderLandmark(m, labels)).join("");
+
+    const stationsHtml = layout.pcs
+      .map((slot) => {
+        const pc = byNum.get(slot.id);
+        const inStreamZone = layout.zones.some(
+          (z) => /stream/i.test(z.name || "") && slot.x >= z.x && slot.x < z.x + z.w && slot.y >= z.y && slot.y < z.y + z.h
+        );
+        const isStream = inStreamZone || /stream/i.test(pc?.zone || "");
+        return renderPcStation(slot.id, slot.x * CELL + CELL / 2, slot.y * CELL + CELL / 2, pc, isStream, opts);
+      })
+      .join("");
+
+    return `
+      <svg class="${esc(svgClass)}" viewBox="${viewBox}"${!interactive ? ' preserveAspectRatio="xMidYMid meet"' : ""} role="img" aria-label="${esc(mapAria)}">
+        <defs>
+          <pattern id="vadeMapGrid" width="30" height="30" patternUnits="userSpaceOnUse">
+            <path d="M 30 0 L 0 0 0 30" fill="none" stroke="rgba(148,163,184,0.045)" stroke-width="1"/>
+          </pattern>
+        </defs>
+        <rect class="map-floor" x="0" y="0" width="${W}" height="${H}" rx="10"/>
+        <rect x="0" y="0" width="${W}" height="${H}" rx="10" fill="url(#vadeMapGrid)"/>
+        <g class="map-zones">${zonesHtml}</g>
+        <g class="map-walls">${wallsHtml}</g>
+        <g class="map-labels">${labelsHtml}</g>
+        <g class="map-landmarks">${landmarksHtml}</g>
+        <g class="map-pcs">${stationsHtml}</g>
+      </svg>`;
+  }
+
+  function renderSvg(byNum, opts = {}) {
+    const map = byNum instanceof Map ? byNum : new Map();
+    if (remoteLayout) {
+      return renderDynamicSvg(remoteLayout, map, opts);
+    }
+
+    const interactive = opts.interactive !== false;
+    const svgClass = opts.svgClass || "club-map__svg";
+    const labels = opts.labels || {};
 
     const entranceLabel = labels.entrance || "Entrance";
     const adminLabel = labels.admin || "Admin";
@@ -123,44 +468,9 @@
     }).join("");
 
     // Іконки комп'ютерів на сітці 16×10
-    const stations = SLOTS.map((slot) => {
-      const x = cx(slot.gx);
-      const y = cy(slot.gy);
-      const pc = map.get(slot.num);
-      if (!pc) {
-        return `
-          <g class="map-pc-inactive" transform="translate(${x}, ${y})" aria-hidden="true">
-            <rect class="map-pc-inactive__screen" x="-22" y="-17" width="44" height="26" rx="5"/>
-            <text class="map-pc-inactive__num" x="0" y="-4" text-anchor="middle" dominant-baseline="central">${slot.num}</text>
-            <rect class="map-pc-inactive__neck" x="-4" y="9" width="8" height="3.5" rx="1"/>
-            <rect class="map-pc-inactive__led" x="-13" y="13.5" width="26" height="3.2" rx="1.6"/>
-          </g>`;
-      }
-      const state = normState(pc.state);
-      const isSelected = interactive && selectedNum === slot.num && state === "free";
-      const cls = `map-pc map-pc--${state}${slot.stream ? " map-pc--stream" : ""}${isSelected ? " is-selected" : ""}`;
-      if (!interactive) {
-        return `
-          <g class="${cls}" data-pc-num="${slot.num}" transform="translate(${x}, ${y})">
-            <rect class="map-pc__screen" x="-22" y="-17" width="44" height="26" rx="5"/>
-            <line class="map-pc__glint" x1="-16" y1="-13" x2="16" y2="-13"/>
-            <text class="map-pc__num" x="0" y="-3.5" text-anchor="middle" dominant-baseline="central">${slot.num}</text>
-            <rect class="map-pc__neck" x="-4" y="9" width="8" height="3.5" rx="1"/>
-            <rect class="map-pc__led" x="-14" y="13.5" width="28" height="3.5" rx="1.75"/>
-          </g>`;
-      }
-      const aria = formatAria ? formatAria(pc, slot, state) : `PC #${slot.num} · ${state}`;
-      return `
-        <g class="${cls}" data-pc-num="${slot.num}" transform="translate(${x}, ${y})" tabindex="0" role="button" aria-label="${esc(aria)}"${state === "free" ? ` aria-pressed="${isSelected}"` : ""}>
-          <rect class="map-pc__hit" x="-27" y="-23" width="54" height="46" rx="7"/>
-          <rect class="map-pc__ring" x="-25" y="-20" width="50" height="41" rx="7.5"/>
-          <rect class="map-pc__screen" x="-22" y="-17" width="44" height="26" rx="5"/>
-          <line class="map-pc__glint" x1="-16" y1="-13" x2="16" y2="-13"/>
-          <text class="map-pc__num" x="0" y="-3.5" text-anchor="middle" dominant-baseline="central">${slot.num}</text>
-          <rect class="map-pc__neck" x="-4" y="9" width="8" height="3.5" rx="1"/>
-          <rect class="map-pc__led" x="-14" y="13.5" width="28" height="3.5" rx="1.75"/>
-        </g>`;
-    }).join("");
+    const stations = SLOTS.map((slot) =>
+      renderPcStation(slot.num, cx(slot.gx), cy(slot.gy), map.get(slot.num), Boolean(slot.stream), opts)
+    ).join("");
 
     return `
       <svg class="${esc(svgClass)}" viewBox="${VIEW_BOX}"${!interactive ? ' preserveAspectRatio="xMidYMid meet"' : ""} role="img" aria-label="${esc(mapAria)}">
@@ -263,6 +573,17 @@
     normState,
     extractNum,
     indexPcs,
+    isValidLayout,
+    setLayout,
+    getLayout,
+    onLayoutChange,
+    loadRemoteLayout,
+    layoutReady,
+    whenLayoutReady,
     renderSvg,
   };
+
+  void loadRemoteLayout(false)
+    .catch(() => {})
+    .then(() => resolveLayoutReady());
 })();
