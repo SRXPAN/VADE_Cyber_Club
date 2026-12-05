@@ -910,6 +910,39 @@ test("TV-02: POST from an old launcher with a Wi-Fi card whose password contains
   assert.equal(stillValidated.status, 400);
 });
 
+test("TV-12: /api/tv-config publishes screens as {id, sceneId} only — screen names never reach D1 or GET", async () => {
+  const env = makeEnv();
+  const postRes = await postTvConfig(env, {
+    slides: [],
+    qrCards: [],
+    screens: [
+      { id: "hall-left", name: "Hall left TV near the bar" },
+      { id: "entrance", name: "Entrance screen", sceneId: "map_promo" },
+      { id: "bad id", name: "Dropped" },
+    ],
+  });
+  assert.equal(postRes.status, 200);
+
+  const rawText = await getTvConfigText(env);
+  assert.equal(rawText.includes("Hall left TV"), false);
+  assert.equal(rawText.includes("Entrance screen"), false);
+  assert.equal(rawText.includes("\"name\""), false);
+  const cfg = JSON.parse(rawText);
+  assert.deepEqual(cfg.screens, [
+    { id: "hall-left", sceneId: "map_promo" },
+    { id: "entrance", sceneId: "map_promo" },
+  ]);
+
+  // Старий рядок D1 з назвами екранів теж віддається без назв.
+  const legacyEnv = makeEnv();
+  legacyEnv.DB.setTvRaw(
+    JSON.stringify({ slides: [], qrCards: [], screens: [{ id: "bar-tv", name: "Bar TV", sceneId: "map_promo" }] })
+  );
+  const legacyCfg = JSON.parse(await getTvConfigText(legacyEnv));
+  assert.deepEqual(legacyCfg.screens, [{ id: "bar-tv", sceneId: "map_promo" }]);
+  assert.equal(tvConfigFn.sanitizeTvConfig({ screens: [{ id: "x-1", name: "Secret room" }] }).screens[0].name, undefined);
+});
+
 test("Edge cache stores public GET responses and invalidates on mutations via waitUntil", async () => {
   const store = new Map();
   const originalCaches = globalThis.caches;

@@ -484,11 +484,52 @@
     }
   }
 
+  // Реєстр екранів: heartbeat на /api/tv-heartbeat шле лише екран, відкритий з ?screen=<id>
+  // (id з опублікованого TV-конфігу). Звичайні відвідувачі /tv нічого не надсилають.
+  const SCREEN_ID_RE = /^[a-zA-Z0-9-]{1,32}$/;
+  const HEARTBEAT_INTERVAL_MS = 60000;
+  const screenId = (() => {
+    try {
+      const raw = new URLSearchParams(location.search).get("screen");
+      const trimmed = typeof raw === "string" ? raw.trim() : "";
+      return SCREEN_ID_RE.test(trimmed) ? trimmed : "";
+    } catch {
+      return "";
+    }
+  })();
+
+  function screenDimensions() {
+    const clampDim = (n) => (Number.isFinite(n) && n > 0 ? Math.min(16384, Math.round(n)) : 0);
+    return {
+      width: clampDim(Number(window.innerWidth || window.screen?.width || 0)),
+      height: clampDim(Number(window.innerHeight || window.screen?.height || 0)),
+    };
+  }
+
+  async function sendHeartbeat() {
+    if (!screenId) return;
+    const { width, height } = screenDimensions();
+    try {
+      await fetch("/api/tv-heartbeat", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ screen: screenId, width, height }),
+      });
+    } catch (err) {
+      if (C.debug) console.warn("[VADE TV] /api/tv-heartbeat:", err);
+    }
+  }
+
   pollStatus();
   pollTvConfig();
   setInterval(pollStatus, pollMs);
   setInterval(pollTvConfig, 60000);
   setInterval(updateClock, 5000);
+  if (screenId) {
+    sendHeartbeat();
+    setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
+  }
 
   // Щоденне тихе перезавантаження о 06:00 за часом клубу
   const bootMs = Date.now();

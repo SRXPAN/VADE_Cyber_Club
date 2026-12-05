@@ -20,6 +20,7 @@ import {
   TV_SCHEMA_VERSION,
   SUPPORTED_TV_SCHEMA_VERSIONS,
   TV_PUBLIC_MAX_BODY_BYTES,
+  DEFAULT_TV_SCENE_ID,
   defaultPublicTvConfig,
   validatePublicTvPayload,
   sanitizePublicTvConfig,
@@ -62,9 +63,19 @@ function withoutDroppedItems(src) {
   return out;
 }
 
+// Екрани на публічному сайті — лише {id, sceneId}: назви екранів (місця в клубі) не публікуються
+// ні в D1 (POST), ні в GET, навіть якщо згенерована схема ще їх пропускає.
+function publicScreens(screens) {
+  if (!Array.isArray(screens)) return [];
+  return screens
+    .filter((s) => s && typeof s === "object" && typeof s.id === "string")
+    .map((s) => ({ id: s.id, sceneId: typeof s.sceneId === "string" ? s.sceneId : DEFAULT_TV_SCENE_ID }));
+}
+
 // Публічний санітайзер: згенерована схема + відкидання на сирих полях (і для POST, і для старих рядків D1 на GET).
 export function sanitizeTvConfig(raw, fallbackUpdatedAt) {
-  return sanitizePublicTvConfig(withoutDroppedItems(raw), fallbackUpdatedAt);
+  const clean = sanitizePublicTvConfig(withoutDroppedItems(raw), fallbackUpdatedAt);
+  return { ...clean, screens: publicScreens(clean.screens) };
 }
 
 // Валідація POST: картки, які все одно буде відкинуто, не валідуються —
@@ -107,6 +118,24 @@ async function ensureTvSchema(db) {
     )
     .run();
   tvSchemaReadyDbs.add(db);
+}
+
+// Опублікований конфіг прямо з D1 (ті самі таблиці й санітайзер, що й GET, але без edge-кешу).
+// null — якщо конфіг ще не публікувався або рядки D1 пошкоджені; помилки D1 прокидаються викликачу.
+export async function readPublishedTvConfig(db) {
+  await ensureTvSchema(db);
+  const [metaRes, chunksRes] = await db.batch([
+    db.prepare("SELECT updated_at, total_bytes, chunk_count FROM tv_config_meta WHERE id = 1"),
+    db.prepare("SELECT data FROM tv_config_chunks ORDER BY idx ASC"),
+  ]);
+  const meta = metaRes?.results?.[0];
+  const chunks = chunksRes?.results || [];
+  if (!meta || !chunks.length) return null;
+  try {
+    return sanitizeTvConfig(JSON.parse(chunks.map((r) => r.data).join("")), Number(meta.updated_at) || 0);
+  } catch {
+    return null;
+  }
 }
 
 // GET /api/tv-config?meta=1 — лише {"updatedAt": <число|null>} для перевірки актуальності з лаунчера
