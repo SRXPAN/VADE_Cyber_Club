@@ -109,6 +109,24 @@ async function ensureTvSchema(db) {
   tvSchemaReadyDbs.add(db);
 }
 
+// Опублікований конфіг прямо з D1 (ті самі таблиці й санітайзер, що й GET, але без edge-кешу).
+// null — якщо конфіг ще не публікувався або рядки D1 пошкоджені; помилки D1 прокидаються викликачу.
+export async function readPublishedTvConfig(db) {
+  await ensureTvSchema(db);
+  const [metaRes, chunksRes] = await db.batch([
+    db.prepare("SELECT updated_at, total_bytes, chunk_count FROM tv_config_meta WHERE id = 1"),
+    db.prepare("SELECT data FROM tv_config_chunks ORDER BY idx ASC"),
+  ]);
+  const meta = metaRes?.results?.[0];
+  const chunks = chunksRes?.results || [];
+  if (!meta || !chunks.length) return null;
+  try {
+    return sanitizeTvConfig(JSON.parse(chunks.map((r) => r.data).join("")), Number(meta.updated_at) || 0);
+  } catch {
+    return null;
+  }
+}
+
 // GET /api/tv-config?meta=1 — лише {"updatedAt": <число|null>} для перевірки актуальності з лаунчера
 // без завантаження всього конфігу з картинками. Edge-кеш НЕ використовується (ключ кешу не враховує query),
 // тож meta-відповідь ніколи не віддасться на звичайний GET і навпаки.
