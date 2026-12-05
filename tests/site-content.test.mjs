@@ -596,3 +596,257 @@ test("vade/sw.js includes content.default.json in CORE and increments VERSION", 
   assert.match(swCode, /"content\.default\.json"/);
   assert.match(swCode, /"\/content\.default\.json"/);
 });
+
+test("Task 08: promoBar (Europe/Warsaw, UTM, promo_click GA4/Meta/TikTok, a11y), hours.exceptions, zones price chip, and 4-lang UI", async () => {
+  const baseConfig = vm.runInNewContext(
+    `${readFileSync(resolve(VADE_DIR, "config.js"), "utf8")}; window.VADE_CONFIG;`,
+    { window: {} }
+  );
+  for (const langCode of ["pl", "en", "uk", "ru"]) {
+    assert.ok(baseConfig.ui.promo.badge[langCode]);
+    assert.ok(baseConfig.ui.promo.label[langCode]);
+    assert.ok(baseConfig.ui.hours.exceptions[langCode]);
+  }
+
+  const defaultJson = JSON.parse(readFileSync(resolve(VADE_DIR, "content.default.json"), "utf8"));
+
+  // Format today's date in Europe/Warsaw for exception override test
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Warsaw",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+  const getP = (t) => parts.find((p) => p.type === t)?.value;
+  const todayYmd = `${getP("year")}-${getP("month")}-${getP("day")}`;
+  const todayDdMm = `${getP("day")}.${getP("month")}`;
+
+  // Naive Warsaw startAt/endAt bracketing now
+  const warsawWall = (offsetMs) => {
+    const p = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Warsaw",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(Date.now() + offsetMs));
+    const g = (t) => p.find((x) => x.type === t)?.value;
+    return `${g("year")}-${g("month")}-${g("day")}T${g("hour")}:${g("minute")}:${g("second")}`;
+  };
+
+  const docListeners = new Map();
+  const statusEls = [makeMockElement("s1"), makeMockElement("s2")];
+  statusEls.forEach((el) => {
+    el._textEl = makeMockElement("st");
+  });
+
+  const utmLinks = [];
+  const heroEl = makeMockElement("hero");
+  const mainEl = makeMockElement("main");
+  const elementsById = new Map(
+    [
+      "brandLink",
+      "siteNav",
+      "headerBook",
+      "navToggle",
+      "navDrawer",
+      "navBackdrop",
+      "langSwitch",
+      "shareBtn",
+      "footer",
+      "actionBar",
+      "pcSheet",
+      "consent",
+      "share",
+      "toast",
+    ].map((id) => [id, makeMockElement(id)])
+  );
+  elementsById.set("hero", heroEl);
+  elementsById.set("main", mainEl);
+
+  const gaEvents = [];
+  const fbqCalls = [];
+  const ttqCalls = [];
+
+  const config = structuredClone(baseConfig);
+  config.tracking = { ...config.tracking, ga4: "G-TEST1", metaPixel: "12345", tiktokPixel: "TT123", consentRequired: false };
+
+  const sandbox = {
+    console,
+    AbortController,
+    URL,
+    URLSearchParams,
+    Intl,
+    JSON,
+    Math,
+    Date,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    Promise,
+    encodeURIComponent,
+    decodeURIComponent,
+    HTMLDetailsElement: class {},
+    window: null,
+    isSecureContext: true,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    fetch: async (url) => {
+      if (String(url).includes("content.default.json")) {
+        return { ok: true, json: async () => structuredClone(defaultJson) };
+      }
+      if (String(url).includes("/api/site-content")) {
+        return {
+          ok: true,
+          json: async () => ({
+            schemaVersion: 1,
+            hours: {
+              ...defaultJson.hours,
+              exceptions: [{ date: todayYmd, hours: "12:00-18:00", note: { pl: "Turniej", en: "Tournament", uk: "Турнір", ru: "Турнир" } }],
+            },
+            zones: [{ name: { pl: "Standard", en: "Standard", uk: "Стандарт", ru: "Стандарт" }, price: 5 }],
+            promoBar: {
+              enabled: true,
+              text: { pl: "Noc za 49 zł", en: "Night 49 PLN", uk: "Ніч за 49 zł", ru: "Ночь за 49 zł" },
+              url: "https://vade.pl/promo",
+              startAt: warsawWall(-60 * 60 * 1000),
+              endAt: warsawWall(60 * 60 * 1000),
+            },
+          }),
+        };
+      }
+      return { ok: false };
+    },
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: (cb) => cb(),
+    addEventListener() {},
+    history: { state: null, replaceState() {} },
+    location: {
+      href: "https://vade-cyberclub.pages.dev/?utm_source=ig&utm_medium=bio",
+      search: "?utm_source=ig&utm_medium=bio",
+      origin: "https://vade-cyberclub.pages.dev",
+    },
+    navigator: { userAgent: "Mozilla/5.0", language: "pl-PL", languages: ["pl-PL"], serviceWorker: { register: () => Promise.resolve() } },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {} },
+    document: {
+      readyState: "loading",
+      documentElement: makeMockElement("html"),
+      body: makeMockElement("body"),
+      head: { appendChild: (n) => n },
+      title: "VADE",
+      createElement: (tag) => ({ ...makeMockElement(), tagName: String(tag).toUpperCase() }),
+      getElementsByTagName: () => [{ parentNode: { insertBefore: (n) => n } }],
+      querySelector(sel) {
+        if (sel.startsWith("#")) return elementsById.get(sel.slice(1)) || null;
+        if (sel === "[data-status-text]") return statusEls[0]._textEl;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === "[data-status]") return statusEls;
+        if (sel === "a[href]") {
+          const m = heroEl.innerHTML.match(/href="(https:\/\/vade\.pl\/promo[^"]*)"/);
+          if (m) {
+            if (!utmLinks.length) {
+              const linkMock = makeMockElement();
+              linkMock.getAttribute = (k) => (k === "href" ? linkMock._href : null);
+              linkMock.setAttribute = (k, v) => {
+                if (k === "href") linkMock._href = v;
+              };
+              linkMock._href = m[1];
+              linkMock.closest = () => null;
+              utmLinks.push(linkMock);
+            }
+            return utmLinks;
+          }
+        }
+        return [];
+      },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+    },
+    VADE_CONFIG: config,
+    VADE_CLUB_MAP: { normState: (s) => s || "offline", extractNum: (p) => p?.num, indexPcs: () => new Map(), renderSvg: () => "<svg></svg>" },
+    VADE_QR: { encodeMatrix: () => ({ size: 21, modules: new Array(441).fill(false) }) },
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+
+  // Override querySelector for [data-status-text] inside each statusEl
+  for (const sEl of statusEls) {
+    sEl._textEl.innerHTML = "";
+    sEl.querySelector = (sel) => (sel === "[data-status-text]" ? sEl._textEl : null);
+  }
+
+  vm.runInNewContext(readFileSync(resolve(VADE_DIR, "app.js"), "utf8"), sandbox, { filename: "app.js" });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 1. promoBar rendered above booking button (.cta) + accessible aria-label + UTM forwarded
+  const promoIdx = heroEl.innerHTML.indexOf('class="promo-bar');
+  const ctaIdx = heroEl.innerHTML.indexOf('class="cta');
+  assert.ok(
+    promoIdx !== -1 && ctaIdx !== -1 && promoIdx < ctaIdx,
+    `promoBar must appear above booking CTA (promoIdx=${promoIdx}, ctaIdx=${ctaIdx}):\n${heroEl.innerHTML}`
+  );
+  assert.ok(heroEl.innerHTML.includes('aria-label="Oferta promocyjna: Noc za 49 zł"'));
+  assert.ok(utmLinks[0]._href.includes("utm_source=ig"));
+  assert.ok(utmLinks[0]._href.includes("utm_medium=bio"));
+
+  // 2. Price chip "od 5 zł/h" & zones section computed from new zones data
+  assert.ok(heroEl.innerHTML.includes("<b>5 zł/h</b>"), "Price chip must reflect updated zone price (5 zł/h)");
+  assert.ok(mainEl.innerHTML.includes("5 <small>zł/h</small>"));
+
+  // 3. hours.exceptions overrides status and shows formatted DD.MM — HH:MM – HH:MM + note
+  const statusHtml = statusEls[0]._textEl.innerHTML;
+  assert.ok(statusHtml.includes(`${todayDdMm} — 12:00 – 18:00 (Turniej)`), `Unexpected status HTML: ${statusHtml}`);
+  assert.ok(mainEl.innerHTML.includes(`<b>${todayDdMm}</b> — 12:00 – 18:00`));
+  assert.ok(mainEl.innerHTML.includes("Wyjątki w grafiku"));
+
+  // 4. promo_click analytics fires on GA4, Meta, TikTok
+  const origFbq = sandbox.window.fbq;
+  const origTtqTrack = sandbox.window.ttq.track.bind(sandbox.window.ttq);
+  sandbox.window.fbq = (...args) => {
+    fbqCalls.push(args);
+    return origFbq(...args);
+  };
+  sandbox.window.ttq.track = (...args) => {
+    ttqCalls.push(args);
+    return origTtqTrack(...args);
+  };
+  const dlLenBefore = sandbox.window.dataLayer.length;
+  for (const fn of docListeners.get("click") || []) {
+    fn({
+      type: "click",
+      target: {
+        closest: (sel) =>
+          sel === "[data-track]"
+            ? {
+                dataset: { track: "promo", id: "promo_bar", label: "Noc za 49 zł" },
+                getAttribute: () => "https://vade.pl/promo?utm_source=ig",
+                textContent: "Noc za 49 zł",
+              }
+            : null,
+      },
+    });
+  }
+  const newGaEvents = Array.from(sandbox.window.dataLayer).slice(dlLenBefore).map((item) => Array.from(item));
+  assert.ok(newGaEvents.some((a) => a[0] === "event" && a[1] === "promo_click"));
+  assert.ok(fbqCalls.some((a) => a[0] === "trackCustom" && a[1] === "promo_click"));
+  assert.ok(ttqCalls.some((a) => a[0] === "ClickButton" && a[1]?.description === "promo_click"));
+});

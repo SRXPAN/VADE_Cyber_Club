@@ -219,9 +219,10 @@ window.VADE_CONFIG = {
     },
 
     hours: {
-      today:  { pl: "dziś",      en: "today",         uk: "сьогодні",   ru: "сегодня" },
-      dayOff: { pl: "Nieczynne", en: "Closed",        uk: "Вихідний",   ru: "Выходной" },
-      allDay: { pl: "Całą dobę", en: "Open 24 hours", uk: "Цілодобово", ru: "Круглосуточно" }
+      today:      { pl: "dziś",              en: "today",         uk: "сьогодні",   ru: "сегодня" },
+      dayOff:     { pl: "Nieczynne",         en: "Closed",        uk: "Вихідний",   ru: "Выходной" },
+      allDay:     { pl: "Całą dobę",         en: "Open 24 hours", uk: "Цілодобово", ru: "Круглосуточно" },
+      exceptions: { pl: "Wyjątki w grafiku", en: "Special hours", uk: "Особливі дні", ru: "Особые дни" }
     },
 
     location: {
@@ -247,6 +248,11 @@ window.VADE_CONFIG = {
 
     live: {
       badge: { pl: "Na żywo", en: "Live", uk: "Наживо", ru: "В эфире" }
+    },
+
+    promo: {
+      badge: { pl: "Promo",             en: "Promo",             uk: "Акція",             ru: "Акция" },
+      label: { pl: "Oferta promocyjna", en: "Promotional offer", uk: "Акційна пропозиція", ru: "Акционное предложение" }
     },
 
     // Вільні ПК. Форми множини: one — 1, few — 2–4, many — 5+ (для польської, української й російської)

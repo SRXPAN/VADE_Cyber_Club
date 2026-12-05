@@ -480,11 +480,12 @@
     gallery: "gallery_interact",
     language: "language_switch",
     live: "live_click",
+    promo: "promo_click",
     review: "review_click",
     faq: "faq_open",
   };
   const META_EVENTS = { booking: "Lead", phone: "Contact", route: "FindLocation", map: "FindLocation" };
-  const TIKTOK_EVENTS = { booking: "ClickButton", phone: "Contact", social: "ClickButton", link: "ClickButton", route: "ClickButton", live: "ClickButton" };
+  const TIKTOK_EVENTS = { booking: "ClickButton", phone: "Contact", social: "ClickButton", link: "ClickButton", route: "ClickButton", live: "ClickButton", promo: "ClickButton" };
 
   function track(type, info = {}) {
     const name = EVENT_NAMES[type] || type;
@@ -623,6 +624,11 @@
     }
   }
 
+  function formatExceptionDate(ymd) {
+    const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? `${m[3]}.${m[2]}` : String(ymd || "");
+  }
+
   function getStatus() {
     const { day, min } = clubNow();
     const todayEx = exceptionByDate.get(clubDateKey(0));
@@ -630,16 +636,22 @@
     const today = todayEx ? todayEx.parsed : schedule[day];
     const yesterday = yesterdayEx ? yesterdayEx.parsed : schedule[(day + 6) % 7];
 
+    const exNote = todayEx ? t(todayEx.note) : "";
+    const exSuffix = todayEx
+      ? ` · ${formatExceptionDate(todayEx.date)} — ${dayText(todayEx.parsed)}${exNote ? ` (${exNote})` : ""}`
+      : "";
+    const withEx = (open, text) => ({ open, text: text ? `${text}${exSuffix}` : exSuffix.replace(/^ · /, "") });
+
     if (schedule.every((d) => d && d.allDay) && !hoursExceptions.length) return { open: true, text: ui("status.always") };
     // нічна зміна, що почалась учора
     if (yesterday && !yesterday.allDay && yesterday.close <= yesterday.open && min < yesterday.close) {
-      return { open: true, text: ui("status.until", { time: fmt(yesterday.close) }) };
+      return withEx(true, ui("status.until", { time: fmt(yesterday.close) }));
     }
     if (today) {
-      if (today.allDay) return { open: true, text: ui("status.allDay") };
+      if (today.allDay) return withEx(true, ui("status.allDay"));
       const overnight = today.close <= today.open;
-      if (min >= today.open && (overnight || min < today.close)) return { open: true, text: ui("status.until", { time: fmt(today.close) }) };
-      if (min < today.open) return { open: false, text: ui("status.opensAt", { time: fmt(today.open) }) };
+      if (min >= today.open && (overnight || min < today.close)) return withEx(true, ui("status.until", { time: fmt(today.close) }));
+      if (min < today.open) return withEx(false, ui("status.opensAt", { time: fmt(today.open) }));
     }
     for (let i = 1; i <= 7; i++) {
       const index = (day + i) % 7;
@@ -647,9 +659,12 @@
       const next = futureEx ? futureEx.parsed : schedule[index];
       if (!next) continue;
       const time = fmt(next.open);
-      return { open: false, text: i === 1 ? ui("status.opensTomorrow", { time }) : ui("status.opensOn", { day: uiList("daysOn")[index] || DAYS_EN[index], time }) };
+      return withEx(
+        false,
+        i === 1 ? ui("status.opensTomorrow", { time }) : ui("status.opensOn", { day: uiList("daysOn")[index] || DAYS_EN[index], time })
+      );
     }
-    return { open: false, text: "" };
+    return withEx(false, "");
   }
 
   function renderStatus() {
@@ -672,12 +687,52 @@
       ${body}
     </section>`;
 
+  function zonedWallTimeToMs(y, m, d, hh, mm, ss, timeZone = site.timeZone || "Europe/Warsaw") {
+    const utcGuess = Date.UTC(y, m - 1, d, hh, mm, ss);
+    try {
+      const fmtParts = (ms) => {
+        const parts = new Intl.DateTimeFormat("en-GB", {
+          timeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hourCycle: "h23",
+        }).formatToParts(new Date(ms));
+        const get = (type) => Number(parts.find((p) => p.type === type)?.value);
+        return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+      };
+      const candidate = utcGuess - (fmtParts(utcGuess) - utcGuess);
+      return utcGuess - (fmtParts(candidate) - candidate);
+    } catch {
+      return utcGuess;
+    }
+  }
+
   function parseTimeMs(val) {
     if (typeof val === "number" && Number.isFinite(val) && val > 0) {
       return val > 1e11 ? val : val * 1000;
     }
     if (typeof val === "string" && val.trim()) {
-      const ms = Date.parse(val);
+      const s = val.trim();
+      if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+        const ms = Date.parse(s);
+        return Number.isNaN(ms) ? null : ms;
+      }
+      const naive = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
+      if (naive) {
+        return zonedWallTimeToMs(
+          Number(naive[1]),
+          Number(naive[2]),
+          Number(naive[3]),
+          Number(naive[4] ?? "0"),
+          Number(naive[5] ?? "0"),
+          Number(naive[6] ?? "0")
+        );
+      }
+      const ms = Date.parse(s);
       return Number.isNaN(ms) ? null : ms;
     }
     return null;
@@ -698,28 +753,30 @@
     if (!isPromoBarActive()) return "";
     const p = C.promoBar || {};
     const text = t(p.text);
+    const badge = ui("promo.badge");
+    const label = ui("promo.label");
     const safeUrl = p.url ? safeHref(p.url) : "";
+    const inner = `
+      <span class="promo-bar__badge">${icon("tag", "promo-bar__ico")}${esc(badge)}</span>
+      <span class="promo-bar__text">${esc(text)}</span>`;
     if (safeUrl && safeUrl !== "#") {
       return `
-        <a class="promo-bar rise" href="${esc(safeHref(p.url))}"${targetAttrs(safeUrl)} data-track="link" data-id="promo_bar" data-label="${esc(tDef(p.text))}">
-          <span class="promo-bar__dot" aria-hidden="true"></span>
-          <span class="promo-bar__text">${esc(text)}</span>
+        <a class="promo-bar rise" href="${esc(safeHref(p.url))}"${targetAttrs(safeUrl)} data-track="promo" data-id="promo_bar" data-label="${esc(tDef(p.text))}" aria-label="${esc(label)}: ${esc(text)}">
+          ${inner}
           ${icon("arrow-up-right", "promo-bar__arrow")}
         </a>`;
     }
     return `
-      <div class="promo-bar promo-bar--static rise">
-        <span class="promo-bar__dot" aria-hidden="true"></span>
-        <span class="promo-bar__text">${esc(text)}</span>
+      <div class="promo-bar promo-bar--static rise" role="region" aria-label="${esc(label)}">
+        ${inner}
       </div>`;
   }
 
   function heroHtml() {
     const socials = (C.socials || []).filter((s) => s.url && NETWORKS[s.network]);
     const tagline = t(site.tagline);
-    const rightCol = liveHtml() + ctaHtml() + kitHtml();
+    const rightCol = liveHtml() + promoBarHtml() + ctaHtml() + kitHtml();
     return `
-      ${promoBarHtml()}
       <div class="hero-grid rise">
         <div class="hero__intro">
           <div class="hero__identity">
@@ -1124,16 +1181,19 @@
           .join("")}
         </ul>${
           upcomingEx.length
-            ? `<ul class="hours hours--exceptions">${upcomingEx
-                .map((ex) => {
-                  const note = t(ex.note);
-                  return `
-              <li class="hours__exception">
-                <span>${esc(ex.date)}${note ? ` · ${esc(note)}` : ""}</span>
-                <span class="hours__time">${esc(dayText(ex.parsed))}</span>
-              </li>`;
-                })
-                .join("")}</ul>`
+            ? `<div class="hours-exceptions">
+                <p class="hours-exceptions__title">${esc(ui("hours.exceptions"))}</p>
+                <ul class="hours hours--exceptions">${upcomingEx
+                  .map((ex) => {
+                    const note = t(ex.note);
+                    return `
+                <li class="hours__exception" data-date="${esc(ex.date)}">
+                  <span><b>${esc(formatExceptionDate(ex.date))}</b> — ${esc(dayText(ex.parsed))}</span>
+                  ${note ? `<span class="hours__note">${esc(note)}</span>` : ""}
+                </li>`;
+                  })
+                  .join("")}</ul>
+              </div>`
             : ""
         }`
       : "";
@@ -2585,6 +2645,7 @@
     if (isDict(patch)) {
       const out = isDict(base) ? { ...base } : {};
       for (const [key, val] of Object.entries(patch)) {
+        if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
         if (val !== undefined) out[key] = mergeContentValue(out[key], val);
       }
       return out;
@@ -2642,12 +2703,31 @@
   let hasRenderedContent = ALLOWED_CONTENT_KEYS.some((key) => C[key] !== undefined);
   let lastLiveActive = false;
   let lastPromoActive = false;
+  let boundaryTimer = 0;
+
+  function scheduleContentBoundaryTimer() {
+    clearTimeout(boundaryTimer);
+    boundaryTimer = 0;
+    const now = Date.now();
+    const candidates = [
+      parseTimeMs(C.promoBar?.startAt),
+      parseTimeMs(C.promoBar?.endAt),
+      parseTimeMs(C.liveStream?.autoOffAt),
+    ].filter((ms) => ms !== null && ms > now && ms - now <= 86_400_000);
+    if (!candidates.length) return;
+    const nextMs = Math.min(...candidates);
+    boundaryTimer = setTimeout(() => {
+      renderFullPage(false);
+    }, Math.max(50, nextMs - now + 50));
+    boundaryTimer?.unref?.();
+  }
 
   function renderFullPage(animate) {
     if (!animate) document.documentElement.classList.add("no-anim");
     applyLanguage();
     lastLiveActive = isLiveActive();
     lastPromoActive = isPromoBarActive();
+    scheduleContentBoundaryTimer();
   }
 
   async function loadSiteContent() {
