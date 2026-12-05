@@ -17,6 +17,13 @@ binding = "DB"
 database_name = "vade-pcs"
 database_id = "b0d312fe-8b9b-4e8f-a97f-c8a2fe2875d2"
 
+# ── Медіатека в Cloudflare R2 (банери, відео, галерея → /api/media, /media/*) ──
+# Створити бакет один раз: npx wrangler r2 bucket create vade-media
+# і прив'язати його в Cloudflare Pages → Settings → Functions → R2 bucket bindings як MEDIA.
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "vade-media"
+
 # Перехідний режим сумісності зі старим спільним токеном (лише рядкове значення "true" або "false").
 # Коли всі ПК клубу переведено на per-PC HMAC-токени, змініть на "false" через PR (деплой автоматичний),
 # і лише після цього видаліть старий секрет AGENT_TOKEN з панелі Cloudflare.

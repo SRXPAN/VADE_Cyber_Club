@@ -42,6 +42,10 @@ const TEST_FIXTURE_ALLOWLIST = new Set([
   "vade-tok",
   "admin-tok",
   "agent-tok",
+  // Історичні тестові фікстури tests/media.test.mjs (коміт задачі 11; зараз TEST-*-token)
+  "admin-secret",
+  "vade-launcher-secret",
+  "agent-secret",
 ]);
 
 function isPlaceholder(val, source = "") {

@@ -25,7 +25,11 @@
   const SAFE_LOCAL_ASSET_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
   const SAFE_BG_DATA_IMAGE_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
   const SAFE_BG_LOCAL_ASSET_RE = /^(?:\/tv-assets\/[a-f0-9]{16}|(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+)\.(?:webp|jpg|jpeg|png)$/i;
-  const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+  // Медіатека R2: /media/<префікс sha256>.<ext>; відео — лише для банерів, у QR-картках тільки зображення.
+  const SAFE_MEDIA_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png|mp4|webm)$/i;
+  const SAFE_MEDIA_IMG_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png)$/i;
+  const MEDIA_VIDEO_RE = /\.(?:mp4|webm)$/i;
+  const HEX_COLOR_RE =/^#[0-9a-fA-F]{6}$/;
 
   function normalizeLangCode(raw) {
     if (typeof raw !== "string" || !raw.trim()) return null;
@@ -227,7 +231,14 @@
   function safeImgSrc(src) {
     if (typeof src !== "string") return "";
     const trimmed = src.trim();
-    return SAFE_DATA_IMAGE_RE.test(trimmed) || SAFE_LOCAL_ASSET_RE.test(trimmed) ? trimmed : "";
+    return SAFE_DATA_IMAGE_RE.test(trimmed) || SAFE_LOCAL_ASSET_RE.test(trimmed) || SAFE_MEDIA_IMG_RE.test(trimmed) ? trimmed : "";
+  }
+
+  // Банер: зображення або відео з медіатеки.
+  function safeSlideSrc(src) {
+    if (typeof src !== "string") return "";
+    const trimmed = src.trim();
+    return safeImgSrc(trimmed) || (SAFE_MEDIA_RE.test(trimmed) ? trimmed : "");
   }
 
   // Wi-Fi та картки "лише в залі" ніколи не показуємо на публічному екрані (ті самі правила, що в /api/tv-config).
@@ -256,7 +267,7 @@
     if (typeof src !== "string") return "";
     const trimmed = src.trim();
     if (!trimmed || trimmed.includes("..")) return "";
-    return SAFE_BG_DATA_IMAGE_RE.test(trimmed) || SAFE_BG_LOCAL_ASSET_RE.test(trimmed) ? trimmed : "";
+    return SAFE_BG_DATA_IMAGE_RE.test(trimmed) || SAFE_BG_LOCAL_ASSET_RE.test(trimmed) || SAFE_MEDIA_IMG_RE.test(trimmed) ? trimmed : "";
   }
 
   function showSlideAt(idx) {
@@ -298,7 +309,7 @@
       slideTimer = null;
     }
 
-    const slides = (Array.isArray(cfg?.slides) ? cfg.slides : []).filter((s) => s && s.enabled && safeImgSrc(s.imageDataUrl));
+    const slides = (Array.isArray(cfg?.slides) ? cfg.slides : []).filter((s) => s && s.enabled && safeSlideSrc(s.imageDataUrl));
     const cards = (Array.isArray(cfg?.qrCards) ? cfg.qrCards : []).filter(isPublicQrCard).slice(0, 4);
 
     if (!slides.length && !cards.length) {
@@ -318,11 +329,16 @@
     if (slides.length) {
       const slidesHtml = slides
         .map((s, i) => {
-          const imgSrc = safeImgSrc(s.imageDataUrl);
+          const imgSrc = safeSlideSrc(s.imageDataUrl);
+          const isVideoSlide = MEDIA_VIDEO_RE.test(imgSrc);
           const withText = s.mode === "with_text" && (s.title || s.subtitle);
           return `
             <div class="tv-slide${i === 0 ? " is-active" : ""}">
-              <img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">
+              ${
+                isVideoSlide
+                  ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>`
+                  : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`
+              }
               ${
                 withText
                   ? `<div class="tv-slide__scrim">
