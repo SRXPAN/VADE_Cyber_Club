@@ -231,9 +231,36 @@ export function sanitizeTvConfig(raw) {
   };
 }
 
+function isMetaRequest(request) {
+  try {
+    return new URL(request.url).searchParams.get("meta") === "1";
+  } catch {
+    return false;
+  }
+}
+
+// GET /api/tv-config?meta=1 — лише {"updatedAt": <число|null>} для перевірки актуальності з лаунчера
+// без завантаження всього конфігу з картинками. Edge-кеш НЕ використовується (ключ кешу не враховує query),
+// тож meta-відповідь ніколи не віддасться на звичайний GET і навпаки.
+async function getTvConfigMeta(env) {
+  const db = env.DB;
+  let row;
+  try {
+    await ensureTvSchema(db);
+    const res = await db.prepare("SELECT updated_at, total_bytes, chunk_count FROM tv_config_meta WHERE id = 1").all();
+    row = res?.results?.[0];
+  } catch {
+    return dbUnavailable();
+  }
+  const updatedAt = row && typeof row.updated_at === "number" && Number.isFinite(row.updated_at) ? row.updated_at : null;
+  return json({ updatedAt }, 200, { "Cache-Control": "no-store" });
+}
+
 export async function onRequestGet(ctx) {
   const { request, env } = ctx;
   if (!env.DB) return dbUnavailable();
+
+  if (isMetaRequest(request)) return getTvConfigMeta(env);
 
   const cached = await matchEdgeCache(request, "/api/tv-config");
   if (cached) return cached;

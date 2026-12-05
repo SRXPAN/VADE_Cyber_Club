@@ -959,6 +959,91 @@ test("Edge cache stores public GET responses and invalidates on mutations via wa
   }
 });
 
+test("TV-04: GET /api/tv-config?meta=1 returns only updatedAt with no-store; empty D1 -> null", async () => {
+  const env = makeEnv();
+  const plainEmpty = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  const metaEmpty = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config?meta=1"), env));
+  assert.equal(metaEmpty.status, 200);
+  assert.equal(metaEmpty.headers.get("Cache-Control"), "no-store");
+  assert.equal(metaEmpty.headers.get("Content-Type"), plainEmpty.headers.get("Content-Type"));
+  assert.equal(metaEmpty.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(await metaEmpty.text(), '{"updatedAt":null}');
+
+  const updatedAt = 1765000000123;
+  const postRes = await postTvConfig(env, {
+    updatedAt,
+    lang: "pl",
+    slides: [{ id: "s1", imageDataUrl: TV_PNG, title: "Promo" }],
+    qrCards: [{ id: "q1", label: "Site", qrText: "https://vade.club", scope: "public" }],
+  });
+  assert.equal(postRes.status, 200);
+
+  const metaRes = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config?meta=1"), env));
+  assert.equal(metaRes.status, 200);
+  assert.equal(metaRes.headers.get("Cache-Control"), "no-store");
+  assert.equal(metaRes.headers.get("X-Content-Type-Options"), "nosniff");
+  const meta = await metaRes.json();
+  assert.deepEqual(Object.keys(meta), ["updatedAt"]);
+  assert.equal(meta.updatedAt, updatedAt);
+});
+
+test("TV-04: plain GET /api/tv-config is unchanged by meta support and never shares the edge cache with ?meta=1", async () => {
+  const store = new Map();
+  const originalCaches = globalThis.caches;
+  globalThis.caches = {
+    default: {
+      async match(request) {
+        const hit = store.get(request.url);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(request, response) {
+        store.set(request.url, response.clone());
+      },
+      async delete(request) {
+        return store.delete(request.url);
+      },
+    },
+  };
+
+  try {
+    const env = makeEnv();
+    const body = {
+      updatedAt: 1765000000456,
+      lang: "en",
+      defaultSlideDurationSec: 10,
+      slides: [{ id: "s1", imageDataUrl: TV_PNG, mode: "with_text", title: "Hello" }],
+      qrCards: [{ id: "q1", label: "Site", qrText: "https://vade.club", scope: "public" }],
+    };
+    assert.equal((await postTvConfig(env, body)).status, 200);
+    const expectedPlain = JSON.stringify(tvConfigFn.sanitizeTvConfig(body));
+
+    // Спершу meta: у кеш нічого не потрапляє, і наступний звичайний GET віддає повний конфіг.
+    const ctxMeta = makeCtx(req("https://vade.club/api/tv-config?meta=1"), env);
+    const metaFirst = await tvConfigFn.onRequestGet(ctxMeta);
+    await ctxMeta.flush();
+    assert.equal(await metaFirst.text(), '{"updatedAt":1765000000456}');
+    assert.equal(store.size, 0);
+
+    const ctxPlain = makeCtx(req("https://vade.club/api/tv-config"), env);
+    const plain = await tvConfigFn.onRequestGet(ctxPlain);
+    await ctxPlain.flush();
+    assert.equal(plain.headers.get("Cache-Control"), "public, max-age=15");
+    assert.equal(await plain.text(), expectedPlain);
+    assert.equal(store.size, 1);
+
+    // Звичайний GET у кеші не віддається на ?meta=1.
+    const metaAfter = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config?meta=1"), env));
+    assert.equal(metaAfter.headers.get("Cache-Control"), "no-store");
+    assert.deepEqual(await metaAfter.json(), { updatedAt: 1765000000456 });
+
+    // Інше значення meta — звичайний GET.
+    const metaZero = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config?meta=0"), env));
+    assert.equal(await metaZero.text(), expectedPlain);
+  } finally {
+    globalThis.caches = originalCaches;
+  }
+});
+
 test("Missing DB binding returns neutral 503 without leaking D1 details", async () => {
   const envNoDb = makeEnv({ DB: undefined });
   const calls = [
