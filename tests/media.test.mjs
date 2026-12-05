@@ -1,0 +1,311 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+
+import { resetAuthRateLimitForTests } from "../functions/_lib/auth.js";
+import * as apiMediaFn from "../functions/api/media.js";
+import * as apiMediaKeyFn from "../functions/api/media/[key].js";
+import * as publicMediaFn from "../functions/media/[key].js";
+
+function createMockR2Bucket() {
+  const store = new Map();
+  let putCalls = 0;
+
+  return {
+    get putCalls() {
+      return putCalls;
+    },
+    async head(key) {
+      const entry = store.get(key);
+      if (!entry) return null;
+      return {
+        key,
+        size: entry.bytes.byteLength,
+        uploaded: entry.uploaded,
+        httpEtag: entry.etag,
+        httpMetadata: entry.httpMetadata,
+        customMetadata: entry.customMetadata,
+      };
+    },
+    async get(key, opts = {}) {
+      const entry = store.get(key);
+      if (!entry) return null;
+      let slice = entry.bytes;
+      if (opts.range && typeof opts.range.offset === "number") {
+        const start = opts.range.offset;
+        const len = typeof opts.range.length === "number" ? opts.range.length : entry.bytes.byteLength - start;
+        slice = entry.bytes.subarray(start, start + len);
+      }
+      return {
+        key,
+        size: entry.bytes.byteLength,
+        uploaded: entry.uploaded,
+        httpEtag: entry.etag,
+        httpMetadata: entry.httpMetadata,
+        customMetadata: entry.customMetadata,
+        body: slice,
+      };
+    },
+    async put(key, value, opts = {}) {
+      putCalls += 1;
+      const bytes = value instanceof Uint8Array ? new Uint8Array(value) : new Uint8Array(value);
+      const etag = `"${createHash("md5").update(bytes).digest("hex")}"`;
+      const record = {
+        key,
+        bytes,
+        uploaded: new Date("2026-12-05T12:00:00.000Z"),
+        etag,
+        httpMetadata: opts.httpMetadata || {},
+        customMetadata: opts.customMetadata || {},
+      };
+      store.set(key, record);
+      return {
+        key,
+        size: bytes.byteLength,
+        uploaded: record.uploaded,
+        httpEtag: etag,
+        httpMetadata: record.httpMetadata,
+        customMetadata: record.customMetadata,
+      };
+    },
+    async delete(key) {
+      store.delete(key);
+    },
+    async list({ limit = 1000 } = {}) {
+      const objects = Array.from(store.values())
+        .slice(0, limit)
+        .map((e) => ({
+          key: e.key,
+          size: e.bytes.byteLength,
+          uploaded: e.uploaded,
+          httpEtag: e.etag,
+          httpMetadata: e.httpMetadata,
+          customMetadata: e.customMetadata,
+        }));
+      return { objects, truncated: false };
+    },
+  };
+}
+
+function makeEnv(overrides = {}) {
+  return {
+    MEDIA: createMockR2Bucket(),
+    ADMIN_TOKEN: "admin-secret",
+    VADE_TOKEN: "vade-launcher-secret",
+    AGENT_TOKEN: "agent-secret",
+    ...overrides,
+  };
+}
+
+function makeCtx(request, env, params = {}) {
+  const pending = [];
+  return {
+    request,
+    env,
+    params,
+    waitUntil(p) {
+      pending.push(Promise.resolve(p));
+    },
+    async flush() {
+      await Promise.all(pending);
+    },
+  };
+}
+
+const PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64"
+);
+const WEBP_BYTES = Buffer.from([
+  0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+]);
+const MP4_BYTES = (() => {
+  const b = Buffer.alloc(32);
+  b.writeUInt32BE(24, 0);
+  b.write("ftypisom", 4, "ascii");
+  b.write("testpayload", 20, "ascii");
+  return b;
+})();
+
+test.beforeEach(() => {
+  resetAuthRateLimitForTests();
+});
+
+test("R2 /api/media requires Bearer admin auth and returns 503 when MEDIA binding missing", async () => {
+  const env = makeEnv();
+  const unauthGet = await apiMediaFn.onRequestGet(makeCtx(new Request("https://vade.club/api/media"), env));
+  assert.equal(unauthGet.status, 401);
+
+  const agentPost = await apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.AGENT_TOKEN}` },
+        body: PNG_BYTES,
+      }),
+      env
+    )
+  );
+  assert.equal(agentPost.status, 403);
+
+  const noBinding = await apiMediaFn.onRequestGet(
+    makeCtx(
+      new Request("https://vade.club/api/media", { headers: { Authorization: `Bearer ${env.VADE_TOKEN}` } }),
+      makeEnv({ MEDIA: undefined })
+    )
+  );
+  assert.equal(noBinding.status, 503);
+});
+
+test("R2 POST /api/media validates signatures & size limits, deduplicates by sha256, serves immutable /media/<key> with Range, and deletes", async () => {
+  const env = makeEnv();
+
+  // 1. Reject spoofed SVG (415)
+  const badSvg = await apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.VADE_TOKEN}`, "Content-Type": "image/png" },
+        body: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+      }),
+      env
+    )
+  );
+  assert.equal(badSvg.status, 415);
+
+  // 2. Reject image > 2 MB (413)
+  const bigPng = Buffer.alloc(2 * 1024 * 1024 + 50);
+  PNG_BYTES.copy(bigPng, 0);
+  const tooBigImg = await apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.VADE_TOKEN}` },
+        body: bigPng,
+      }),
+      env
+    )
+  );
+  assert.equal(tooBigImg.status, 413);
+
+  // 3. Reject video > 30 MB via Content-Length (413)
+  const tooBigVid = await apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.VADE_TOKEN}`,
+          "Content-Length": String(31 * 1024 * 1024),
+        },
+        body: MP4_BYTES,
+      }),
+      env
+    )
+  );
+  assert.equal(tooBigVid.status, 413);
+
+  // 4. Upload valid WebP -> 201 + sha256 prefix key; duplicate upload -> 200 deduplicated without extra R2 put
+  const expectedKey = `${createHash("sha256").update(WEBP_BYTES).digest("hex").slice(0, 24)}.webp`;
+  const up1 = await apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.VADE_TOKEN}` },
+        body: WEBP_BYTES,
+      }),
+      env
+    )
+  );
+  assert.equal(up1.status, 201);
+  const up1Json = await up1.json();
+  assert.equal(up1Json.deduplicated, false);
+  assert.equal(up1Json.item.key, expectedKey);
+  assert.equal(up1Json.item.url, `/media/${expectedKey}`);
+  assert.equal(env.MEDIA.putCalls, 1);
+
+  const up2 = await apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.VADE_TOKEN}` },
+        body: WEBP_BYTES,
+      }),
+      env
+    )
+  );
+  assert.equal(up2.status, 200);
+  assert.equal((await up2.json()).deduplicated, true);
+  assert.equal(env.MEDIA.putCalls, 1);
+
+  // 5. Multipart MP4 upload works too
+  const form = new FormData();
+  form.set("file", new Blob([MP4_BYTES], { type: "video/mp4" }), "promo.mp4");
+  const upMp4 = await apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.VADE_TOKEN}` },
+        body: form,
+      }),
+      env
+    )
+  );
+  assert.equal(upMp4.status, 201);
+  const mp4Json = await upMp4.json();
+  assert.equal(mp4Json.item.kind, "video");
+  assert.match(mp4Json.item.key, /^[a-f0-9]{24}\.mp4$/);
+
+  // 6. GET /api/media lists both items
+  const listRes = await apiMediaFn.onRequestGet(
+    makeCtx(
+      new Request("https://vade.club/api/media", { headers: { Authorization: `Bearer ${env.VADE_TOKEN}` } }),
+      env
+    )
+  );
+  assert.equal(listRes.status, 200);
+  const listJson = await listRes.json();
+  assert.equal(listJson.items.length, 2);
+
+  // 7. Public GET /media/<key> serves immutable headers + Range 206 + rejects traversal
+  const badKeyGet = await publicMediaFn.onRequestGet(
+    makeCtx(new Request("https://vade.club/media/../secret"), env, { key: "../secret" })
+  );
+  assert.equal(badKeyGet.status, 400);
+
+  const publicGet = await publicMediaFn.onRequestGet(
+    makeCtx(new Request(`https://vade.club/media/${expectedKey}`), env, { key: expectedKey })
+  );
+  assert.equal(publicGet.status, 200);
+  assert.equal(publicGet.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+  assert.equal(publicGet.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(publicGet.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+  assert.deepEqual(Buffer.from(await publicGet.arrayBuffer()), WEBP_BYTES);
+
+  const rangeGet = await publicMediaFn.onRequestGet(
+    makeCtx(
+      new Request(`https://vade.club/media/${mp4Json.item.key}`, { headers: { Range: "bytes=4-11" } }),
+      env,
+      { key: mp4Json.item.key }
+    )
+  );
+  assert.equal(rangeGet.status, 206);
+  assert.equal(rangeGet.headers.get("Content-Range"), `bytes 4-11/${MP4_BYTES.length}`);
+  assert.equal(Buffer.from(await rangeGet.arrayBuffer()).toString("ascii"), "ftypisom");
+
+  // 8. DELETE /api/media/<key> and subsequent 404
+  const delRes = await apiMediaKeyFn.onRequestDelete(
+    makeCtx(
+      new Request(`https://vade.club/api/media/${expectedKey}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${env.VADE_TOKEN}` },
+      }),
+      env,
+      { key: expectedKey }
+    )
+  );
+  assert.equal(delRes.status, 200);
+  const afterDelGet = await publicMediaFn.onRequestGet(
+    makeCtx(new Request(`https://vade.club/media/${expectedKey}`), env, { key: expectedKey })
+  );
+  assert.equal(afterDelGet.status, 404);
+});
