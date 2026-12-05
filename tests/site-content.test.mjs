@@ -980,3 +980,37 @@ test("Task 08 review: week table — an exception on another day of the current 
   assert.equal(week[1].includes("Następny tydzień"), false);
   assert.equal(week[1].includes("10:00 – 11:00"), false);
 });
+
+test("Task 08 review: promo bar shows only between startAt and endAt; past liveStream.autoOffAt hides the live button", async () => {
+  // 24.12.2026 18:00 CET = 17:00Z. Межі задано і як локальний час клубу без поясу, і як ISO з Z.
+  const promo = (startAt, endAt) => ({
+    schemaVersion: 1,
+    promoBar: { enabled: true, text: { pl: "Wigilijna promocja" }, url: "https://vade.pl/promo", startAt, endAt },
+  });
+  const at = (iso) => Date.parse(iso);
+  const naive = promo("2026-12-24T18:00", "2026-12-24T20:00");
+  const iso = promo("2026-12-24T17:00:00Z", "2026-12-24T19:00:00Z");
+  for (const payload of [naive, iso]) {
+    const before = await renderAppAt(at("2026-12-24T16:59:00Z"), payload);
+    assert.equal(before.hero.includes("promo-bar"), false, "hidden before startAt");
+    const inside = await renderAppAt(at("2026-12-24T18:00:00Z"), payload);
+    assert.ok(inside.hero.includes("promo-bar") && inside.hero.includes("Wigilijna promocja"), "shown inside the window");
+    const after = await renderAppAt(at("2026-12-24T19:01:00Z"), payload);
+    assert.equal(after.hero.includes("promo-bar"), false, "hidden after endAt");
+  }
+
+  // «Na żywo»: autoOffAt у майбутньому — кнопка є; у минулому — немає (і як мс, і як ISO, і як час клубу без поясу).
+  const now = at("2026-07-15T16:00:00Z"); // 18:00 CEST
+  const live = (autoOffAt) => ({
+    schemaVersion: 1,
+    liveStream: { active: true, url: "https://twitch.tv/vade", autoOffAt, text: { pl: "Turniej" } },
+  });
+  for (const future of [now + 60_000, "2026-07-15T16:01:00Z", "2026-07-15T18:01"]) {
+    const out = await renderAppAt(now, live(future));
+    assert.ok(out.hero.includes("live__badge") && out.hero.includes("Na żywo"), `live shown for autoOffAt=${future}`);
+  }
+  for (const past of [now - 60_000, "2026-07-15T15:59:00Z", "2026-07-15T17:59"]) {
+    const out = await renderAppAt(now, live(past));
+    assert.equal(out.hero.includes("live__badge"), false, `live hidden for autoOffAt=${past}`);
+  }
+});
