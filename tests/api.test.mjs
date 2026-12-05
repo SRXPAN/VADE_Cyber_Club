@@ -1066,3 +1066,41 @@ test("wrangler.toml defines [vars] LEGACY_TOKENS as string without secrets or lo
     assert.doesNotMatch(line, /\b[0-9a-fA-F]{32,}\b/, `wrangler.toml не повинен містити hex-рядок, схожий на токен: ${line}`);
   }
 });
+
+test("POST /api/club-status supports reserved status + reservedFrom without leaking notes, counts reserved separately, and safely ignores unknown status", async () => {
+  const env = makeEnv();
+  const reservedFrom = "2026-12-05T18:00:00.000Z";
+  const res = await clubStatusFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/club-status", {
+        method: "POST",
+        token: env.VADE_TOKEN,
+        body: {
+          updatedAt: new Date().toISOString(),
+          pcs: [
+            { id: 1, zone: "Regular", status: "reserved", reservedFrom, note: "SECRET_VIP_CLIENT" },
+            { id: 2, zone: "Regular", status: "free" },
+            { id: 3, zone: "Regular", status: "unknown_future_state" },
+          ],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(res.status, 200);
+  const posted = await res.json();
+  // PC 3 with unknown status was safely skipped without crashing
+  assert.equal(posted.pcs, 2);
+
+  const statusRes = await statusFn.onRequestGet(makeCtx(req("https://vade.club/api/status"), env));
+  assert.equal(statusRes.status, 200);
+  const statusJson = await statusRes.json();
+  assert.equal(statusJson.reserved, 1);
+  assert.equal(statusJson.free, 1);
+  assert.equal(statusJson.total, 2);
+
+  const pc1 = statusJson.pcs.find((p) => p.id === "vade:1");
+  assert.equal(pc1.state, "reserved");
+  assert.equal(pc1.since, Math.floor(Date.parse(reservedFrom) / 1000));
+  assert.equal(JSON.stringify(statusJson).includes("SECRET_VIP_CLIENT"), false);
+});

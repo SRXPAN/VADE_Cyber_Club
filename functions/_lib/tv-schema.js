@@ -92,6 +92,351 @@ function sanitizeTimestampIso(v) {
   return typeof ts === "number" ? new Date(ts).toISOString() : ts;
 }
 
+// packages/protocol/src/tournament.ts
+var SUPPORTED_BRACKET_SIZES = [4, 8, 16];
+var BYE_PARTICIPANT = "BYE";
+var CONTROL_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+var SCREEN_ID_RE = /^[a-zA-Z0-9-]{1,32}$/;
+function cleanText(raw, maxLen) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(CONTROL_RE, "").trim().slice(0, maxLen);
+}
+function cleanId(raw, fallback) {
+  const cleaned = cleanText(raw, 48).replace(/[^a-zA-Z0-9_-]/g, "");
+  return cleaned || fallback;
+}
+function cleanPcIds(raw, max = 64) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (out.length >= max) break;
+    const n = Number(item);
+    if (!Number.isInteger(n) || n < 1 || n > 999 || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+  }
+  return out;
+}
+function cleanParticipants(raw, max = 16) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (out.length >= max) break;
+    const name = cleanText(item, 60);
+    if (!name || name.toUpperCase() === BYE_PARTICIPANT) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+function resolveBracketSize(participantCount) {
+  if (participantCount <= 4) return 4;
+  if (participantCount <= 8) return 8;
+  return 16;
+}
+function generateSingleEliminationBracket(participants, pcIds = []) {
+  const clean = cleanParticipants(participants, 16);
+  const cleanPcs = cleanPcIds(pcIds, 64);
+  const size = resolveBracketSize(clean.length);
+  const roundsTotal = Math.round(Math.log2(size));
+  const round1MatchCount = size / 2;
+  const firstRoundPairs = [];
+  for (let slot = 0; slot < round1MatchCount; slot++) {
+    const teamA = clean[slot] ?? BYE_PARTICIPANT;
+    const teamB = clean[slot + round1MatchCount] ?? BYE_PARTICIPANT;
+    firstRoundPairs.push({ teamA, teamB });
+  }
+  let matches = [];
+  let pcCursor = 0;
+  for (let round = 1; round <= roundsTotal; round++) {
+    const count = size / 2 ** round;
+    for (let slot = 0; slot < count; slot++) {
+      const pair = round === 1 ? firstRoundPairs[slot] : { teamA: "", teamB: "" };
+      let matchPcs;
+      if (round === 1 && pair.teamA !== BYE_PARTICIPANT && pair.teamB !== BYE_PARTICIPANT && cleanPcs.length >= 2) {
+        const a = cleanPcs[pcCursor % cleanPcs.length];
+        const b = cleanPcs[(pcCursor + 1) % cleanPcs.length];
+        matchPcs = a === b ? [a] : [a, b];
+        pcCursor += 2;
+      } else if (round === 1 && pair.teamA !== BYE_PARTICIPANT && pair.teamB !== BYE_PARTICIPANT && cleanPcs.length === 1) {
+        matchPcs = [cleanPcs[0]];
+      }
+      matches.push({
+        id: `r${round}-m${slot + 1}`,
+        round,
+        slot,
+        teamA: pair.teamA,
+        teamB: pair.teamB,
+        ...matchPcs ? { pcIds: matchPcs } : {},
+        status: "pending"
+      });
+    }
+  }
+  for (let slot = 0; slot < round1MatchCount; slot++) {
+    const m = matches.find((x) => x.round === 1 && x.slot === slot);
+    if (!m) continue;
+    if (m.teamA !== BYE_PARTICIPANT && m.teamB === BYE_PARTICIPANT) {
+      matches = advanceBracketMatch(matches, m.id, { winner: m.teamA, status: "done" });
+    } else if (m.teamB !== BYE_PARTICIPANT && m.teamA === BYE_PARTICIPANT) {
+      matches = advanceBracketMatch(matches, m.id, { winner: m.teamB, status: "done" });
+    } else if (m.teamA === BYE_PARTICIPANT && m.teamB === BYE_PARTICIPANT) {
+      matches = advanceBracketMatch(matches, m.id, { winner: BYE_PARTICIPANT, status: "done" });
+    }
+  }
+  return matches;
+}
+function advanceBracketMatch(matches, matchId, update) {
+  const next = matches.map((m) => ({ ...m, ...m.pcIds ? { pcIds: [...m.pcIds] } : {} }));
+  const target = next.find((m) => m.id === matchId);
+  if (!target) return next;
+  if (update.scoreA !== void 0) {
+    target.scoreA = Number.isFinite(update.scoreA) ? Math.max(0, Math.round(update.scoreA)) : void 0;
+  }
+  if (update.scoreB !== void 0) {
+    target.scoreB = Number.isFinite(update.scoreB) ? Math.max(0, Math.round(update.scoreB)) : void 0;
+  }
+  if (update.pcIds !== void 0) {
+    const cleanPcs = cleanPcIds(update.pcIds, 16);
+    if (cleanPcs.length > 0) target.pcIds = cleanPcs;
+    else delete target.pcIds;
+  }
+  let resolvedWinner = update.winner !== void 0 ? cleanText(update.winner, 60) : target.winner;
+  if (update.winner === void 0 && (update.status === "done" || target.status === "done") && typeof target.scoreA === "number" && typeof target.scoreB === "number" && target.scoreA !== target.scoreB) {
+    resolvedWinner = target.scoreA > target.scoreB ? target.teamA : target.teamB;
+  }
+  if (resolvedWinner) target.winner = resolvedWinner;
+  else if (update.winner === "") delete target.winner;
+  if (update.status) {
+    target.status = update.status;
+  } else if (resolvedWinner && resolvedWinner !== "") {
+    target.status = "done";
+  }
+  const nextRound = target.round + 1;
+  const nextSlot = Math.floor(target.slot / 2);
+  const feedInto = next.find((m) => m.round === nextRound && m.slot === nextSlot);
+  if (feedInto && target.status === "done" && target.winner) {
+    if (target.slot % 2 === 0) feedInto.teamA = target.winner;
+    else feedInto.teamB = target.winner;
+  }
+  return next;
+}
+function generateTableMatches(participants, pcIds = []) {
+  const clean = cleanParticipants(participants, 16);
+  const cleanPcs = cleanPcIds(pcIds, 64);
+  if (clean.length < 2) return [];
+  const list = clean.length % 2 === 0 ? [...clean] : [...clean, BYE_PARTICIPANT];
+  const n = list.length;
+  const rounds = n - 1;
+  const matches = [];
+  let pcCursor = 0;
+  for (let r = 0; r < rounds; r++) {
+    let slot = 0;
+    for (let i = 0; i < n / 2; i++) {
+      const teamA = list[i];
+      const teamB = list[n - 1 - i];
+      if (teamA === BYE_PARTICIPANT || teamB === BYE_PARTICIPANT) continue;
+      let matchPcs;
+      if (cleanPcs.length >= 2) {
+        const a = cleanPcs[pcCursor % cleanPcs.length];
+        const b = cleanPcs[(pcCursor + 1) % cleanPcs.length];
+        matchPcs = a === b ? [a] : [a, b];
+        pcCursor += 2;
+      } else if (cleanPcs.length === 1) {
+        matchPcs = [cleanPcs[0]];
+      }
+      matches.push({
+        id: `t-r${r + 1}-m${slot + 1}`,
+        round: r + 1,
+        slot,
+        teamA,
+        teamB,
+        ...matchPcs ? { pcIds: matchPcs } : {},
+        status: "pending"
+      });
+      slot += 1;
+    }
+    const last = list.pop();
+    list.splice(1, 0, last);
+  }
+  return matches;
+}
+function computeTournamentStandings(participants, matches) {
+  const byName = /* @__PURE__ */ new Map();
+  const ensure = (name) => {
+    if (!name || name === BYE_PARTICIPANT) return null;
+    const existing = byName.get(name);
+    if (existing) return existing;
+    const created = {
+      participant: name,
+      played: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      scoreFor: 0,
+      scoreAgainst: 0,
+      points: 0
+    };
+    byName.set(name, created);
+    return created;
+  };
+  for (const p of cleanParticipants(participants, 16)) ensure(p);
+  for (const m of matches) {
+    if (m.status !== "done") continue;
+    if (!m.teamA || !m.teamB || m.teamA === BYE_PARTICIPANT || m.teamB === BYE_PARTICIPANT) continue;
+    const a = ensure(m.teamA);
+    const b = ensure(m.teamB);
+    if (!a || !b) continue;
+    a.played += 1;
+    b.played += 1;
+    const sA = typeof m.scoreA === "number" && Number.isFinite(m.scoreA) ? m.scoreA : null;
+    const sB = typeof m.scoreB === "number" && Number.isFinite(m.scoreB) ? m.scoreB : null;
+    if (sA !== null && sB !== null) {
+      a.scoreFor += sA;
+      a.scoreAgainst += sB;
+      b.scoreFor += sB;
+      b.scoreAgainst += sA;
+    }
+    if (m.winner && m.winner === m.teamA) {
+      a.wins += 1;
+      a.points += 3;
+      b.losses += 1;
+    } else if (m.winner && m.winner === m.teamB) {
+      b.wins += 1;
+      b.points += 3;
+      a.losses += 1;
+    } else if (sA !== null && sB !== null) {
+      if (sA > sB) {
+        a.wins += 1;
+        a.points += 3;
+        b.losses += 1;
+      } else if (sB > sA) {
+        b.wins += 1;
+        b.points += 3;
+        a.losses += 1;
+      } else {
+        a.draws += 1;
+        b.draws += 1;
+        a.points += 1;
+        b.points += 1;
+      }
+    }
+  }
+  return [...byName.values()].sort((x, y) => {
+    if (y.points !== x.points) return y.points - x.points;
+    if (y.wins !== x.wins) return y.wins - x.wins;
+    const diffY = y.scoreFor - y.scoreAgainst;
+    const diffX = x.scoreFor - x.scoreAgainst;
+    if (diffY !== diffX) return diffY - diffX;
+    return x.participant.localeCompare(y.participant);
+  });
+}
+function findNextTournamentMatch(matches) {
+  const playable = (m) => Boolean(m.teamA && m.teamB && m.teamA !== BYE_PARTICIPANT && m.teamB !== BYE_PARTICIPANT);
+  const live = matches.find((m) => m.status === "live" && playable(m));
+  if (live) return live;
+  const pending = matches.filter((m) => m.status === "pending" && playable(m)).sort((a, b) => a.round - b.round || a.slot - b.slot);
+  return pending[0] ?? null;
+}
+function sanitizeMatch(raw, idx) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw;
+  const id = cleanId(r.id, `m-${idx + 1}`);
+  const round = Math.min(8, Math.max(1, Math.round(Number(r.round) || 1)));
+  const slot = Math.min(64, Math.max(0, Math.round(Number(r.slot) || 0)));
+  const teamA = cleanText(r.teamA, 60);
+  const teamB = cleanText(r.teamB, 60);
+  const status = r.status === "live" || r.status === "done" || r.status === "pending" ? r.status : "pending";
+  const scoreA = r.scoreA !== void 0 && r.scoreA !== null && r.scoreA !== "" && Number.isFinite(Number(r.scoreA)) ? Math.max(0, Math.min(9999, Math.round(Number(r.scoreA)))) : void 0;
+  const scoreB = r.scoreB !== void 0 && r.scoreB !== null && r.scoreB !== "" && Number.isFinite(Number(r.scoreB)) ? Math.max(0, Math.min(9999, Math.round(Number(r.scoreB)))) : void 0;
+  const winner = cleanText(r.winner, 60);
+  const pcIds = cleanPcIds(r.pcIds, 16);
+  return {
+    id,
+    round,
+    slot,
+    teamA,
+    teamB,
+    ...scoreA !== void 0 ? { scoreA } : {},
+    ...scoreB !== void 0 ? { scoreB } : {},
+    ...winner ? { winner } : {},
+    ...pcIds.length > 0 ? { pcIds } : {},
+    status
+  };
+}
+function sanitizeScreenIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (out.length >= 64) break;
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!SCREEN_ID_RE.test(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+function sanitizeTournament(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw;
+  const name = cleanText(r.name, 100);
+  if (!name) return null;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const id = cleanId(r.id, `trn-${Date.now()}`);
+  const game = cleanText(r.game, 80);
+  const startAt = sanitizeTimestampIso(r.startAt) ?? nowIso;
+  const pcIds = cleanPcIds(r.pcIds, 64);
+  const participants = cleanParticipants(r.participants, 16);
+  const format = r.format === "table" ? "table" : "single_elimination";
+  const status = r.status === "active" || r.status === "finished" || r.status === "draft" ? r.status : "draft";
+  const screenIds = sanitizeScreenIds(r.screenIds);
+  const rawMatches = Array.isArray(r.matches) ? r.matches.slice(0, 120) : [];
+  const matches = [];
+  for (let i = 0; i < rawMatches.length; i++) {
+    const m = sanitizeMatch(rawMatches[i], i);
+    if (m) matches.push(m);
+  }
+  let previousScreenScenes;
+  if (r.previousScreenScenes && typeof r.previousScreenScenes === "object" && !Array.isArray(r.previousScreenScenes)) {
+    const map = {};
+    for (const [k, v] of Object.entries(r.previousScreenScenes)) {
+      if (SCREEN_ID_RE.test(k) && typeof v === "string" && cleanText(v, 48)) {
+        map[k] = cleanText(v, 48);
+      }
+    }
+    if (Object.keys(map).length > 0) previousScreenScenes = map;
+  }
+  const createdAt = sanitizeTimestampIso(r.createdAt) ?? nowIso;
+  const updatedAt = sanitizeTimestampIso(r.updatedAt) ?? nowIso;
+  return {
+    id,
+    name,
+    game,
+    startAt,
+    pcIds,
+    participants,
+    format,
+    matches,
+    status,
+    screenIds,
+    ...previousScreenScenes ? { previousScreenScenes } : {},
+    ...typeof r.notifiedT10 === "boolean" ? { notifiedT10: r.notifiedT10 } : {},
+    createdAt,
+    updatedAt
+  };
+}
+function toPublicTournament(raw) {
+  const clean = sanitizeTournament(raw);
+  if (!clean) return null;
+  const { previousScreenScenes: _prev, notifiedT10: _notified, ...pub } = clean;
+  return pub;
+}
+
 // packages/protocol/src/tv.ts
 var TV_SCHEMA_VERSION = 3;
 var SUPPORTED_TV_SCHEMA_VERSIONS = [1, 2, 3];
@@ -105,9 +450,14 @@ var TV_SCENE_TYPES = [
   "prices",
   "stream",
   "announcement",
-  "night"
+  "night",
+  "tournament"
 ];
 var TV_SEASONAL_THEMES = ["none", "snow", "halloween"];
+var TV_DEFAULT_ANNOUNCEMENT_TEMPLATES = [
+  "\u0417\u0430\u043B \u0437\u0430\u043A\u0440\u0438\u0432\u0430\u0454\u0442\u044C\u0441\u044F \u043E 00:00",
+  "\u0422\u0443\u0440\u043D\u0456\u0440 \u043F\u043E\u0447\u0438\u043D\u0430\u0454\u0442\u044C\u0441\u044F \u0447\u0435\u0440\u0435\u0437 10 \u0445\u0432"
+];
 var TV_LIMITS = {
   maxSlides: 8,
   maxQrCards: 4,
@@ -303,14 +653,82 @@ function sanitizeTicker(raw) {
   const speed = clampInt(rec.speed, TV_LIMITS.minTickerSpeed, TV_LIMITS.maxTickerSpeed, TV_LIMITS.defaultTickerSpeed);
   const rawText = rec.text && typeof rec.text === "object" && !Array.isArray(rec.text) ? rec.text : {};
   const text = {};
-  const cleanText = (v) => typeof v === "string" ? v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, TV_LIMITS.maxTickerTextLen) : "";
-  const pl = cleanText(rawText.pl);
-  const ua = cleanText(rawText.ua ?? rawText.uk);
-  const en = cleanText(rawText.en);
+  const cleanText2 = (v) => typeof v === "string" ? v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, TV_LIMITS.maxTickerTextLen) : "";
+  const pl = cleanText2(rawText.pl);
+  const ua = cleanText2(rawText.ua ?? rawText.uk);
+  const en = cleanText2(rawText.en);
   if (pl) text.pl = pl;
   if (ua) text.ua = ua;
   if (en) text.en = en;
   return { enabled, speed, text };
+}
+function sanitizeAnnouncementOverlay(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw;
+  const until = sanitizeTimestampIso(rec.until);
+  if (!until) return null;
+  const cleanAnnText = (v) => typeof v === "string" ? v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500) : "";
+  let text = null;
+  if (typeof rec.text === "string") {
+    const s = cleanAnnText(rec.text);
+    if (s) text = s;
+  } else if (rec.text && typeof rec.text === "object" && !Array.isArray(rec.text)) {
+    const obj = rec.text;
+    const pl = cleanAnnText(obj.pl);
+    const ua = cleanAnnText(obj.ua ?? obj.uk);
+    const en = cleanAnnText(obj.en);
+    if (pl || ua || en) {
+      text = {
+        ...pl ? { pl } : {},
+        ...ua ? { ua } : {},
+        ...en ? { en } : {}
+      };
+    }
+  }
+  if (!text) return null;
+  const screens = [];
+  if (Array.isArray(rec.screens)) {
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of rec.screens) {
+      if (screens.length >= TV_LIMITS.maxScreens) break;
+      if (typeof item !== "string") continue;
+      const cleanId2 = item.trim();
+      if (!TV_SCREEN_ID_RE.test(cleanId2) || seen.has(cleanId2)) continue;
+      seen.add(cleanId2);
+      screens.push(cleanId2);
+    }
+  }
+  const severity = rec.severity === "info" || rec.severity === "warn" || rec.severity === "urgent" ? rec.severity : "urgent";
+  return {
+    text,
+    until,
+    ...screens.length > 0 ? { screens } : {},
+    severity
+  };
+}
+function resolveActiveAnnouncement(announcement, screenId, now = /* @__PURE__ */ new Date()) {
+  const clean = sanitizeAnnouncementOverlay(announcement);
+  if (!clean) return null;
+  const nowMs = now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(String(now));
+  const untilMs = Date.parse(clean.until);
+  if (!Number.isFinite(nowMs) || !Number.isFinite(untilMs) || untilMs <= nowMs) return null;
+  const cleanScreen = sanitizeTvScreenId(screenId);
+  if (clean.screens && clean.screens.length > 0 && !clean.screens.includes(cleanScreen)) return null;
+  return clean;
+}
+function sanitizeAnnouncementTemplates(raw) {
+  if (!Array.isArray(raw)) return [...TV_DEFAULT_ANNOUNCEMENT_TEMPLATES];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (out.length >= 20) break;
+    if (typeof item !== "string") continue;
+    const clean = item.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 200);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
 }
 function sanitizeScreenSchedule(raw, validSceneIds) {
   if (!Array.isArray(raw) || raw.length === 0) return void 0;
@@ -446,6 +864,9 @@ function sanitizeSceneOptions(type, rawOpts) {
     if (typeof src.showClock === "boolean") out.showClock = src.showClock;
   } else if (type === "map_promo" || type === "map_only") {
     if (typeof src.largeCounters === "boolean") out.largeCounters = src.largeCounters;
+  } else if (type === "tournament") {
+    const tid = typeof src.tournamentId === "string" ? src.tournamentId.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 48) : "";
+    if (tid) out.tournamentId = tid;
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
@@ -581,6 +1002,8 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
   const seasonalThemeRaw = sanitizeSeasonalTheme(src.seasonalTheme);
   const seasonalTheme = seasonalThemeRaw === "snow" || seasonalThemeRaw === "halloween" ? seasonalThemeRaw : void 0;
   const ticker = sanitizeTicker(src.ticker);
+  const announcement = sanitizeAnnouncementOverlay(src.announcement);
+  const activeTournament = toPublicTournament(src.activeTournament);
   return {
     schemaVersion: TV_SCHEMA_VERSION,
     updatedAt,
@@ -588,6 +1011,8 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
     defaultSlideDurationSec,
     ...seasonalTheme ? { seasonalTheme } : {},
     ...ticker ? { ticker } : {},
+    ...announcement ? { announcement } : {},
+    ...activeTournament ? { activeTournament } : {},
     slides,
     qrCards,
     scenes,
@@ -681,7 +1106,7 @@ function appendTvQrUtm(qrText, screenId, siteUrl) {
   return parsed.toString();
 }
 function resolveScreenState(config, screenId, now = /* @__PURE__ */ new Date(), tz = WARSAW_TIMEZONE) {
-  const cleanId = sanitizeTvScreenId(screenId);
+  const cleanId2 = sanitizeTvScreenId(screenId);
   const nowMs = now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(String(now));
   const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   const { day, prevDay, minute } = getWallClockInTz(safeNowMs, tz || WARSAW_TIMEZONE);
@@ -692,7 +1117,7 @@ function resolveScreenState(config, screenId, now = /* @__PURE__ */ new Date(), 
   const scenes = validScenes.length > 0 ? validScenes : defaultTvScenes();
   const sceneById = new Map(scenes.map((sc) => [sc.id, sc]));
   const screens = Array.isArray(config?.screens) ? config.screens : [];
-  const screenRec = screens.find((s) => s && s.id === cleanId);
+  const screenRec = screens.find((s) => s && s.id === cleanId2);
   let matchedRule = null;
   let activeScene;
   for (const rule of Array.isArray(screenRec?.schedule) ? screenRec.schedule : []) {
@@ -741,7 +1166,7 @@ function resolveScreenState(config, screenId, now = /* @__PURE__ */ new Date(), 
   });
   const seasonalTheme = screenRec?.seasonalTheme ?? config?.seasonalTheme ?? "none";
   return {
-    screenId: cleanId,
+    screenId: cleanId2,
     scene: activeScene,
     matchedRule,
     slides,
@@ -749,29 +1174,43 @@ function resolveScreenState(config, screenId, now = /* @__PURE__ */ new Date(), 
   };
 }
 export {
+  BYE_PARTICIPANT,
   DEFAULT_TV_SCENE_ID,
   DEFAULT_TV_SCREEN_ID,
+  SUPPORTED_BRACKET_SIZES,
   SUPPORTED_TV_SCHEMA_VERSIONS,
+  TV_DEFAULT_ANNOUNCEMENT_TEMPLATES,
   TV_LIMITS,
   TV_PUBLIC_MAX_BODY_BYTES,
   TV_SCENE_TYPES,
   TV_SCHEMA_VERSION,
   TV_SCREEN_ID_RE,
   TV_SEASONAL_THEMES,
+  advanceBracketMatch,
   appendTvQrUtm,
+  computeTournamentStandings,
   defaultPublicTvConfig,
   defaultTvScenes,
+  findNextTournamentMatch,
+  generateSingleEliminationBracket,
+  generateTableMatches,
   isSafePublicTvImageRef,
   isSafeQrText,
   isSlideExpired,
   isValidTvScreenId,
   isWifiQrText,
+  resolveActiveAnnouncement,
+  resolveBracketSize,
   resolveScreenState,
   resolveStreamEmbedUrl,
+  sanitizeAnnouncementOverlay,
+  sanitizeAnnouncementTemplates,
   sanitizePublicTvConfig,
   sanitizeQrText,
   sanitizeScenes,
+  sanitizeTournament,
   sanitizeTvScreenId,
   sanitizeTvStreamUrl,
+  toPublicTournament,
   validatePublicTvPayload
 };

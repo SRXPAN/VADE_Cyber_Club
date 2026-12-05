@@ -74,7 +74,7 @@
   function normState(state) {
     const s = String(state || "").toLowerCase();
     if (s === "occupied") return "busy";
-    if (s === "free" || s === "busy" || s === "maintenance" || s === "offline") return s;
+    if (s === "free" || s === "busy" || s === "reserved" || s === "maintenance" || s === "offline") return s;
     return "offline";
   }
 

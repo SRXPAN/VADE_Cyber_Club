@@ -267,8 +267,9 @@ window.VADE_CONFIG = {
       label: { pl: "Dostępność komputerów teraz", en: "PC availability right now", uk: "Наявність ПК зараз", ru: "Наличие ПК сейчас" },
       title: { pl: "Wolne komputery teraz", en: "Free PCs right now", uk: "Вільні ПК зараз", ru: "Свободные ПК сейчас" },
       state: {
-        free:    { pl: "Wolny",    en: "Free",        uk: "Вільний",  ru: "Свободен" },
-        busy:    { pl: "Zajęty",   en: "Busy",        uk: "Зайнятий", ru: "Занят" },
+        free:    { pl: "Wolny",        en: "Free",        uk: "Вільний",      ru: "Свободен" },
+        busy:    { pl: "Zajęty",       en: "Busy",        uk: "Зайнятий",     ru: "Занят" },
+        reserved:{ pl: "Zarezerwowany",en: "Reserved",    uk: "Заброньовано", ru: "Забронирован" },
         // обслуговування / оновлення ігор (стан надсилає Vade Launcher)
         maintenance: { pl: "Serwis", en: "Maintenance", uk: "Сервіс", ru: "Сервис" },
         offline: { pl: "Wyłączony", en: "Off",        uk: "Вимкнено", ru: "Выключен" }
@@ -276,6 +277,7 @@ window.VADE_CONFIG = {
       since: {
         free: { pl: "wolny od {time}",  en: "free since {time}", uk: "вільний з {time}",  ru: "свободен с {time}" },
         busy: { pl: "zajęty od {time}", en: "busy since {time}", uk: "зайнятий з {time}", ru: "занят с {time}" },
+        reserved: { pl: "zarezerwowany od {time}", en: "reserved from {time}", uk: "заброньовано з {time}", ru: "забронировано с {time}" },
         maintenance: { pl: "serwis od {time}", en: "in maintenance since {time}", uk: "обслуговування з {time}", ru: "обслуживание с {time}" }
       },
       updated:   { pl: "Stan na {time}", en: "As of {time}", uk: "Станом на {time}", ru: "По состоянию на {time}" },
