@@ -235,8 +235,8 @@ test("GET /api/tv-heartbeat requires admin Bearer token and returns registered s
   const db = createMockDb({ screens: ["bar-tv"] });
   const env = {
     DB: db,
-    VADE_TOKEN: "vade-admin-secret",
-    AGENT_TOKEN: "agent-only-secret",
+    VADE_TOKEN: "TEST-vade-admin-token",
+    AGENT_TOKEN: "TEST-agent-only-token",
   };
 
   // Seed one screen via POST
@@ -253,13 +253,13 @@ test("GET /api/tv-heartbeat requires admin Bearer token and returns registered s
   assert.equal(noAuth.status, 401);
 
   const agentAuth = await onRequestGet(
-    makeCtx({ method: "GET", headers: { Authorization: "Bearer agent-only-secret" }, env })
+    makeCtx({ method: "GET", headers: { Authorization: "Bearer TEST-agent-only-token" }, env })
   );
   assert.equal(agentAuth.status, 403);
 
   // Valid admin token succeeds
   const adminRes = await onRequestGet(
-    makeCtx({ method: "GET", headers: { Authorization: "Bearer vade-admin-secret" }, env })
+    makeCtx({ method: "GET", headers: { Authorization: "Bearer TEST-vade-admin-token" }, env })
   );
   assert.equal(adminRes.status, 200);
   assert.equal(adminRes.headers.get("Cache-Control"), "no-store");
@@ -278,7 +278,7 @@ test("GET /api/tv-heartbeat requires admin Bearer token and returns registered s
 
   // Missing DB or D1 error returns neutral 503 no-store
   const noDb = await onRequestGet(
-    makeCtx({ method: "GET", headers: { Authorization: "Bearer vade-admin-secret" }, env: { VADE_TOKEN: "vade-admin-secret" } })
+    makeCtx({ method: "GET", headers: { Authorization: "Bearer TEST-vade-admin-token" }, env: { VADE_TOKEN: "TEST-vade-admin-token" } })
   );
   assert.equal(noDb.status, 503);
   assert.equal(noDb.headers.get("Cache-Control"), "no-store");

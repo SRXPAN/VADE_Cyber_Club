@@ -46,6 +46,9 @@ const TEST_FIXTURE_ALLOWLIST = new Set([
   "admin-secret",
   "vade-launcher-secret",
   "agent-secret",
+  // Історичні тестові фікстури tests/tv-heartbeat.test.mjs (коміт задачі 12; зараз TEST-*-token)
+  "vade-admin-secret",
+  "agent-only-secret",
 ]);
 
 function isPlaceholder(val, source = "") {
