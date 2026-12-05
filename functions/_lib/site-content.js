@@ -123,6 +123,46 @@ function sanitizeDateYmd(v) {
   return s;
 }
 
+// Час клубу. Рядки дати/часу без поясу ("2026-12-24T18:00") — це місцевий час клубу, а не UTC.
+export const CLUB_TIME_ZONE = "Europe/Warsaw";
+const NAIVE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/;
+let clubTzFormatter = null;
+
+// Зсув поясу клубу (мс, місцевий − UTC) у момент utcMs; через Intl, тож DST береться з даних поясу.
+function clubTzOffsetMs(utcMs) {
+  if (!clubTzFormatter) {
+    clubTzFormatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: CLUB_TIME_ZONE,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+  const p = {};
+  for (const part of clubTzFormatter.formatToParts(new Date(utcMs))) p[part.type] = part.value;
+  const wallMs = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
+  return wallMs - (utcMs - (((utcMs % 1000) + 1000) % 1000));
+}
+
+// "YYYY-MM-DD[THH:MM[:SS[.mmm]]]" без поясу → мс UTC для цього часу в Europe/Warsaw; null, якщо дата некоректна.
+export function parseNaiveClubDateTime(s) {
+  const m = NAIVE_DATE_TIME_RE.exec(s);
+  if (!m) return null;
+  const [y, mo, d, h = 0, mi = 0, sec = 0] = m.slice(1, 7).map((x) => (x === undefined ? 0 : Number(x)));
+  const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+  if (h > 23 || mi > 59 || sec > 59) return null;
+  const wall = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
+  const check = new Date(wall);
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
+  // Дві ітерації: зсув на момент, близький до шуканого, — коректно і біля переходу на літній/зимовий час.
+  const first = wall - clubTzOffsetMs(wall);
+  return wall - clubTzOffsetMs(first);
+}
+
 function sanitizeTimestamp(v) {
   if (v === null || v === undefined || v === "") return null;
   if (typeof v === "number") {
@@ -131,6 +171,11 @@ function sanitizeTimestamp(v) {
   if (typeof v === "string") {
     const s = cleanStr(v, 64);
     if (!s) return null;
+    if (NAIVE_DATE_TIME_RE.test(s)) {
+      const local = parseNaiveClubDateTime(s);
+      return local === null ? null : new Date(local).toISOString();
+    }
+    // Явний пояс (Z або ±HH:MM) — як є.
     const ms = Date.parse(s);
     if (!Number.isNaN(ms)) return new Date(ms).toISOString();
   }

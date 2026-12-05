@@ -590,6 +590,38 @@ test("vade/app.js overlays /api/site-content onto content.default.json, escapes 
   assert.ok(slow.elementsById.get("main").innerHTML.includes("Pakiet nocny"));
 });
 
+test("sanitizeSiteContent reads date-times without zone as Europe/Warsaw (winter, summer, DST days); explicit zones kept", () => {
+  const promoAt = (startAt, endAt = null) =>
+    siteContentFn.sanitizeSiteContent({ promoBar: { enabled: true, text: { pl: "Promo" }, startAt, endAt } }).promoBar;
+  const liveOff = (autoOffAt) =>
+    siteContentFn.sanitizeSiteContent({ liveStream: { active: true, url: "https://twitch.tv/vade", autoOffAt } }).liveStream
+      .autoOffAt;
+
+  // Зима: CET = UTC+1
+  assert.equal(promoAt("2026-12-24T18:00").startAt, "2026-12-24T17:00:00.000Z");
+  assert.equal(promoAt("2026-12-24 18:00:30").startAt, "2026-12-24T17:00:30.000Z");
+  assert.equal(promoAt("2026-01-01T00:30").startAt, "2025-12-31T23:30:00.000Z");
+  // Літо: CEST = UTC+2
+  assert.equal(promoAt("2026-07-15T18:00").startAt, "2026-07-15T16:00:00.000Z");
+  assert.equal(liveOff("2026-07-15T23:59:59.5"), "2026-07-15T21:59:59.500Z");
+  // Дні переходу: 29.03.2026 02:00 CET → 03:00 CEST; 25.10.2026 03:00 CEST → 02:00 CET
+  assert.equal(promoAt("2026-03-29T01:30").startAt, "2026-03-29T00:30:00.000Z");
+  assert.equal(promoAt("2026-03-29T03:30").startAt, "2026-03-29T01:30:00.000Z");
+  assert.equal(promoAt("2026-10-25T01:30").startAt, "2026-10-24T23:30:00.000Z");
+  assert.equal(promoAt("2026-10-25T04:00").startAt, "2026-10-25T03:00:00.000Z");
+  // Лише дата — північ у клубі
+  assert.equal(promoAt("2026-12-24").startAt, "2026-12-23T23:00:00.000Z");
+
+  // Явний пояс — без змін
+  assert.equal(promoAt("2026-12-24T18:00:00Z").startAt, "2026-12-24T18:00:00.000Z");
+  assert.equal(promoAt("2026-07-15T18:00+05:00").startAt, "2026-07-15T13:00:00.000Z");
+  assert.equal(promoAt("2026-12-24T18:00", "2026-12-24T20:00:00-01:00").endAt, "2026-12-24T21:00:00.000Z");
+
+  // Некоректні дати без поясу — відкидаються
+  assert.equal(promoAt("2026-02-30T10:00").startAt, null);
+  assert.equal(promoAt("2026-12-24T24:00").startAt, null);
+});
+
 test("vade/sw.js includes content.default.json in CORE and increments VERSION", () => {
   const swCode = readFileSync(resolve(VADE_DIR, "sw.js"), "utf8");
   assert.match(swCode, /const\s+VERSION\s*=\s*"vade-v12"/);
