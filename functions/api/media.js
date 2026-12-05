@@ -1,5 +1,5 @@
 // GET    /api/media — список файлів у R2 медіатеці (Bearer <VADE_TOKEN або ADMIN_TOKEN>).
-// POST   /api/media — завантаження WebP/JPEG/PNG (до 2 МБ) або MP4/WebM (до 30 МБ) з перевіркою сигнатури й дедуплікацією за SHA-256.
+// POST   /api/media — завантаження сирим тілом (не multipart) WebP/JPEG/PNG (до 2 МБ) або MP4/WebM (до 30 МБ) з перевіркою сигнатури й дедуплікацією за SHA-256.
 // DELETE /api/media — видалення файлу (?key= або JSON { key }).
 
 import {
@@ -13,8 +13,6 @@ import {
 import { verifyAdminAuth } from "../_lib/auth.js";
 import {
   MEDIA_KEY_RE,
-  MEDIA_MAX_VIDEO_BYTES,
-  detectMediaSignature,
   sha256Hex,
   makeMediaKey,
   r2Unavailable,
@@ -49,21 +47,11 @@ export async function onRequestPost(ctx) {
   if (!auth.ok) return authErrorResponse(auth);
   if (!env.MEDIA) return r2Unavailable();
 
-  const bodyResult = await readMediaUploadBytes(request, MEDIA_MAX_VIDEO_BYTES);
+  // Сире тіло; тип за сигнатурою й ліміт 2 МБ / 30 МБ перевіряються під час читання потоку.
+  const bodyResult = await readMediaUploadBytes(request);
   if (!bodyResult.ok) return bodyResult.response;
 
-  const bytes = bodyResult.bytes;
-  const sig = detectMediaSignature(bytes);
-  if (!sig) {
-    return errorJson("unsupported_media_type", "Unsupported or invalid media file signature", 415);
-  }
-  if (bytes.byteLength > sig.maxBytes) {
-    return errorJson(
-      "payload_too_large",
-      sig.kind === "image" ? "Image exceeds 2 MB limit" : "Video exceeds 30 MB limit",
-      413
-    );
-  }
+  const { bytes, sig } = bodyResult;
 
   const sha256 = await sha256Hex(bytes);
   const key = makeMediaKey(sha256, sig.ext);

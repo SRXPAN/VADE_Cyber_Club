@@ -116,75 +116,110 @@ export function formatR2Item(obj, key, sig) {
   };
 }
 
-async function readStreamWithLimit(stream, maxBytes) {
-  const reader = stream.getReader();
-  const chunks = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
-    total += chunk.byteLength;
-    if (total > maxBytes) {
-      try {
-        await reader.cancel();
-      } catch {
-        // ignore cancel error
-      }
-      return { ok: false, response: errorJson("payload_too_large", "Payload too large", 413) };
-    }
-    chunks.push(chunk);
-  }
+// Скільки байтів початку файлу потрібно для визначення типу за сигнатурою (ftyp-бокс MP4, EBML-заголовок WebM).
+export const MEDIA_SNIFF_BYTES = 512;
+
+function mergeChunks(chunks, total) {
   const merged = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { ok: true, bytes: merged };
+  return merged;
 }
 
-export async function readMediaUploadBytes(request, maxHardBytes = MEDIA_MAX_VIDEO_BYTES) {
+function tooLarge(sig) {
+  const message = !sig
+    ? "Payload too large"
+    : sig.kind === "image"
+      ? "Image exceeds 2 MB limit"
+      : "Video exceeds 30 MB limit";
+  return errorJson("payload_too_large", message, 413);
+}
+
+function unsupportedMedia() {
+  return errorJson("unsupported_media_type", "Unsupported or invalid media file signature", 415);
+}
+
+// Читає сире тіло запиту потоком. Тип визначається за сигнатурою з перших байтів (до MEDIA_SNIFF_BYTES),
+// і одразу після цього діє ліміт саме цього типу (2 МБ зображення / 30 МБ відео): зайвого не буферизуємо.
+// Повертає { ok: true, bytes, sig } або { ok: false, response }.
+export async function readMediaUploadBytes(request) {
   const contentType = (request.headers.get("Content-Type") || "").toLowerCase();
-  const contentLength = request.headers.get("Content-Length");
-  const lengthCeiling = contentType.includes("multipart/form-data") ? maxHardBytes + 1024 * 1024 : maxHardBytes;
-  if (contentLength !== null) {
-    const parsedLength = Number(contentLength);
-    if (Number.isFinite(parsedLength) && parsedLength > lengthCeiling) {
-      return { ok: false, response: errorJson("payload_too_large", "Payload too large", 413) };
-    }
+  // Лаунчер шле файл сирим тілом; multipart не підтримується.
+  if (contentType.includes("multipart/")) {
+    return {
+      ok: false,
+      response: errorJson("unsupported_media_type", "Send the file as a raw request body, not multipart/form-data", 415),
+    };
   }
 
+  let declaredLength = null;
+  const contentLength = request.headers.get("Content-Length");
+  if (contentLength !== null) {
+    const parsed = Number(contentLength);
+    if (Number.isFinite(parsed) && parsed >= 0) declaredLength = parsed;
+  }
+  if (declaredLength !== null && declaredLength > MEDIA_MAX_VIDEO_BYTES) {
+    return { ok: false, response: tooLarge(null) };
+  }
+  if (!request.body || typeof request.body.getReader !== "function") {
+    return { ok: false, response: unsupportedMedia() };
+  }
+
+  const reader = request.body.getReader();
+  const cancel = async () => {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore cancel error
+    }
+  };
+
+  const chunks = [];
+  let total = 0;
+  let sig = null;
+  let limit = MEDIA_MAX_VIDEO_BYTES;
+
+  const settleSignature = () => {
+    sig = detectMediaSignature(mergeChunks(chunks, total));
+    if (!sig) return unsupportedMedia();
+    limit = sig.maxBytes;
+    if (total > limit || (declaredLength !== null && declaredLength > limit)) return tooLarge(sig);
+    return null;
+  };
+
   try {
-    if (contentType.includes("multipart/form-data")) {
-      const form = await request.formData();
-      const file = form.get("file");
-      if (!file || typeof file === "string" || typeof file.arrayBuffer !== "function") {
-        return { ok: false, response: errorJson("bad_payload", "Missing file field", 400) };
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      if (!chunk.byteLength) continue;
+      total += chunk.byteLength;
+      if (total > limit) {
+        // Сигнатуру ще не встигли визначити лише якщо перший фрагмент сам більший за 30 МБ.
+        if (!sig) chunks.push(chunk);
+        const failure = sig ? tooLarge(sig) : settleSignature() || tooLarge(sig);
+        await cancel();
+        return { ok: false, response: failure };
       }
-      if (typeof file.size === "number" && file.size > maxHardBytes) {
-        return { ok: false, response: errorJson("payload_too_large", "Payload too large", 413) };
+      chunks.push(chunk);
+      if (!sig && total >= MEDIA_SNIFF_BYTES) {
+        const failure = settleSignature();
+        if (failure) {
+          await cancel();
+          return { ok: false, response: failure };
+        }
       }
-      if (typeof file.stream === "function") {
-        return await readStreamWithLimit(file.stream(), maxHardBytes);
-      }
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      if (bytes.byteLength > maxHardBytes) {
-        return { ok: false, response: errorJson("payload_too_large", "Payload too large", 413) };
-      }
-      return { ok: true, bytes };
     }
-
-    if (request.body && typeof request.body.getReader === "function") {
-      return await readStreamWithLimit(request.body, maxHardBytes);
+    if (!sig) {
+      const failure = settleSignature();
+      if (failure) return { ok: false, response: failure };
     }
-
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.byteLength > maxHardBytes) {
-      return { ok: false, response: errorJson("payload_too_large", "Payload too large", 413) };
-    }
-    return { ok: true, bytes };
+    return { ok: true, bytes: mergeChunks(chunks, total), sig };
   } catch {
+    await cancel();
     return { ok: false, response: errorJson("bad_body", "Invalid request body", 400) };
   }
 }

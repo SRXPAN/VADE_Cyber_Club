@@ -237,15 +237,29 @@ test("R2 POST /api/media validates signatures & size limits, deduplicates by sha
   assert.equal((await up2.json()).deduplicated, true);
   assert.equal(env.MEDIA.putCalls, 1);
 
-  // 5. Multipart MP4 upload works too
+  // 5. Multipart is not supported (the launcher sends a raw body) -> 415; raw MP4 upload works
   const form = new FormData();
   form.set("file", new Blob([MP4_BYTES], { type: "video/mp4" }), "promo.mp4");
-  const upMp4 = await apiMediaFn.onRequestPost(
+  const putsBeforeMultipart = env.MEDIA.putCalls;
+  const upMultipart = await apiMediaFn.onRequestPost(
     makeCtx(
       new Request("https://vade.club/api/media", {
         method: "POST",
         headers: { Authorization: `Bearer ${env.VADE_TOKEN}` },
         body: form,
+      }),
+      env
+    )
+  );
+  assert.equal(upMultipart.status, 415);
+  assert.equal(env.MEDIA.putCalls, putsBeforeMultipart);
+
+  const upMp4 = await apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.VADE_TOKEN}`, "Content-Type": "video/mp4" },
+        body: MP4_BYTES,
       }),
       env
     )
@@ -308,4 +322,80 @@ test("R2 POST /api/media validates signatures & size limits, deduplicates by sha
     makeCtx(new Request(`https://vade.club/media/${expectedKey}`), env, { key: expectedKey })
   );
   assert.equal(afterDelGet.status, 404);
+});
+
+// Потік, що віддає заголовок `head`, а далі нескінченні фрагменти по 64 КБ; рахує, скільки байтів у нього забрали.
+function countingStream(head, chunkSize = 64 * 1024, maxBytes = 40 * 1024 * 1024) {
+  const state = { pulled: 0, cancelled: false };
+  let sentHead = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (state.pulled >= maxBytes) {
+        controller.close();
+        return;
+      }
+      let chunk;
+      if (!sentHead) {
+        sentHead = true;
+        chunk = new Uint8Array(chunkSize);
+        chunk.set(head, 0);
+      } else {
+        chunk = new Uint8Array(chunkSize);
+      }
+      state.pulled += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      state.cancelled = true;
+    },
+  });
+  return { stream, state };
+}
+
+function streamUpload(env, stream, headers = {}) {
+  return apiMediaFn.onRequestPost(
+    makeCtx(
+      new Request("https://vade.club/api/media", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.VADE_TOKEN}`, "Content-Type": "application/octet-stream", ...headers },
+        body: stream,
+        duplex: "half",
+      }),
+      env
+    )
+  );
+}
+
+test("R2 POST /api/media applies the per-type limit while streaming: oversize image stops near 2 MB, unknown signature after the first chunk", async () => {
+  const env = makeEnv();
+
+  // Зображення без Content-Length: 413 після ~2 МБ, а не після 30 МБ.
+  const img = countingStream(PNG_BYTES);
+  const imgRes = await streamUpload(env, img.stream);
+  assert.equal(imgRes.status, 413);
+  assert.equal((await imgRes.json()).code, "payload_too_large");
+  assert.ok(img.state.pulled <= 2 * 1024 * 1024 + 4 * 64 * 1024, `pulled ${img.state.pulled} bytes`);
+  assert.ok(img.state.cancelled, "stream must be cancelled");
+  assert.equal(env.MEDIA.putCalls, 0);
+
+  // Content-Length більший за 2 МБ для зображення -> 413 одразу після першого фрагмента.
+  const img2 = countingStream(PNG_BYTES);
+  const img2Res = await streamUpload(env, img2.stream, { "Content-Length": String(5 * 1024 * 1024) });
+  assert.equal(img2Res.status, 413);
+  assert.ok(img2.state.pulled <= 4 * 64 * 1024, `pulled ${img2.state.pulled} bytes`);
+
+  // Невідома сигнатура -> 415 після першого фрагмента.
+  const junk = countingStream(Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'>"));
+  const junkRes = await streamUpload(env, junk.stream);
+  assert.equal(junkRes.status, 415);
+  assert.ok(junk.state.pulled <= 4 * 64 * 1024, `pulled ${junk.state.pulled} bytes`);
+  assert.ok(junk.state.cancelled);
+
+  // Відео в межах 30 МБ проходить потоком.
+  const vid = countingStream(MP4_BYTES, 64 * 1024, 3 * 1024 * 1024);
+  const vidRes = await streamUpload(env, vid.stream);
+  assert.equal(vidRes.status, 201);
+  const vidJson = await vidRes.json();
+  assert.equal(vidJson.item.kind, "video");
+  assert.equal(vidJson.item.size, 3 * 1024 * 1024);
 });
