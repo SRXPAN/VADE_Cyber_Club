@@ -90,9 +90,9 @@ function createMockR2Bucket() {
 function makeEnv(overrides = {}) {
   return {
     MEDIA: createMockR2Bucket(),
-    ADMIN_TOKEN: "admin-secret",
-    VADE_TOKEN: "vade-launcher-secret",
-    AGENT_TOKEN: "agent-secret",
+    ADMIN_TOKEN: "TEST-admin-token",
+    VADE_TOKEN: "TEST-vade-launcher-token",
+    AGENT_TOKEN: "TEST-agent-token",
     ...overrides,
   };
 }
