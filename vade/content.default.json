@@ -1,0 +1,226 @@
+{
+  "schemaVersion": 1,
+  "hours": {
+    "mon": "12:00-00:00",
+    "tue": "12:00-00:00",
+    "wed": "12:00-00:00",
+    "thu": "12:00-06:00",
+    "fri": "12:00-06:00",
+    "sat": "12:00-06:00",
+    "sun": "12:00-00:00",
+    "exceptions": []
+  },
+  "zones": [
+    {
+      "name": { "pl": "Standard", "en": "Standard", "uk": "Стандарт", "ru": "Стандарт" },
+      "rates": [
+        {
+          "days": { "pl": "Pn – Czw", "en": "Mon – Thu", "uk": "Пн – Чт", "ru": "Пн – Чт" },
+          "hours": { "pl": "pn 06:00 → czw 24:00", "en": "Mon 06:00 → Thu 24:00", "uk": "пн 06:00 → чт 24:00", "ru": "пн 06:00 → чт 24:00" },
+          "price": 7
+        },
+        {
+          "days": { "pl": "Pt – Nd", "en": "Fri – Sun", "uk": "Пт – Нд", "ru": "Пт – Вс" },
+          "hours": { "pl": "pt 00:00 → pn 06:00", "en": "Fri 00:00 → Mon 06:00", "uk": "пт 00:00 → пн 06:00", "ru": "пт 00:00 → пн 06:00" },
+          "price": 10
+        }
+      ],
+      "specs": [
+        "RTX 5070",
+        { "pl": "Monitor 280 Hz", "en": "280 Hz monitor", "uk": "Монітор 280 Гц", "ru": "Монитор 280 Гц" },
+        { "pl": "Peryferia HyperX", "en": "HyperX gear", "uk": "Девайси HyperX", "ru": "Девайсы HyperX" }
+      ]
+    },
+    {
+      "name": { "pl": "Streamer", "en": "Streamer", "uk": "Стрімерська", "ru": "Стримерская" },
+      "rates": [
+        {
+          "days": { "pl": "Pn – Czw", "en": "Mon – Thu", "uk": "Пн – Чт", "ru": "Пн – Чт" },
+          "hours": { "pl": "pn 06:00 → czw 24:00", "en": "Mon 06:00 → Thu 24:00", "uk": "пн 06:00 → чт 24:00", "ru": "пн 06:00 → чт 24:00" },
+          "price": 10
+        },
+        {
+          "days": { "pl": "Pt – Nd", "en": "Fri – Sun", "uk": "Пт – Нд", "ru": "Пт – Вс" },
+          "hours": { "pl": "pt 00:00 → pn 06:00", "en": "Fri 00:00 → Mon 06:00", "uk": "пт 00:00 → пн 06:00", "ru": "пт 00:00 → пн 06:00" },
+          "price": 13
+        }
+      ],
+      "featured": true,
+      "badge": { "pl": "Hit", "en": "Top pick", "uk": "Хіт", "ru": "Хит" },
+      "specs": [
+        "RTX 5070",
+        { "pl": "2× monitor 280 Hz", "en": "2× 280 Hz monitors", "uk": "2× монітори 280 Гц", "ru": "2× монитора 280 Гц" },
+        { "pl": "Bezprzewodowa mysz i słuchawki", "en": "Wireless mouse & headset", "uk": "Бездротові миша й навушники", "ru": "Беспроводные мышь и наушники" }
+      ]
+    },
+    {
+      "name": { "pl": "PS5", "en": "PS5", "uk": "PS5", "ru": "PS5" },
+      "price": "",
+      "specs": [
+        "PlayStation 5",
+        { "pl": "Telewizor 65″ 4K", "en": "65″ 4K TV", "uk": "Телевізор 65″ 4K", "ru": "Телевизор 65″ 4K" },
+        { "pl": "Do 4 graczy", "en": "Up to 4 players", "uk": "До 4 гравців", "ru": "До 4 игроков" }
+      ]
+    },
+    {
+      "name": { "pl": "Bootcamp 5×5", "en": "Bootcamp 5×5", "uk": "Bootcamp 5×5", "ru": "Bootcamp 5×5" },
+      "price": "",
+      "specs": [
+        { "pl": "5 PC obok siebie", "en": "5 PCs side by side", "uk": "5 ПК поруч", "ru": "5 ПК рядом" },
+        { "pl": "Dla drużyn", "en": "For teams", "uk": "Для команд", "ru": "Для команд" },
+        { "pl": "Treningi i turnieje", "en": "Practice & tournaments", "uk": "Тренування і турніри", "ru": "Тренировки и турниры" }
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "name": { "pl": "Pakiet nocny", "en": "Night package", "uk": "Нічний пакет", "ru": "Ночной пакет" },
+      "price": 55,
+      "unit": { "pl": "pakiet", "en": "package", "uk": "пакет", "ru": "пакет" },
+      "details": { "pl": "6 godzin gry", "en": "6 hours of play", "uk": "6 годин гри", "ru": "6 часов игры" },
+      "hours": { "pl": "pt 00:00 → pn 06:00", "en": "Fri 00:00 → Mon 06:00", "uk": "пт 00:00 → пн 06:00", "ru": "пт 00:00 → пн 06:00" },
+      "bonus": { "pl": "+ Monster Energy w zestawie", "en": "+ Monster Energy included", "uk": "+ Monster Energy у комплекті", "ru": "+ Monster Energy в комплекте" }
+    }
+  ],
+  "liveStream": {
+    "active": false,
+    "url": "",
+    "autoOffAt": null,
+    "text": { "pl": "Transmisja na żywo", "en": "Live stream", "uk": "Пряма трансляція", "ru": "Прямая трансляция" },
+    "subtitle": { "pl": "Oglądaj teraz", "en": "Watch now", "uk": "Дивитися зараз", "ru": "Смотреть сейчас" }
+  },
+  "booking": {
+    "url": "tel:+48515588475",
+    "title": { "pl": "Zarezerwuj PC", "en": "Book a PC", "uk": "Забронювати ПК", "ru": "Забронировать ПК" },
+    "subtitle": { "pl": "Zadzwoń: {phone}", "en": "Call us: {phone}", "uk": "Дзвоніть: {phone}", "ru": "Звоните: {phone}" }
+  },
+  "games": ["CS2", "Valorant", "Dota 2", "League of Legends", "Fortnite"],
+  "highlights": [
+    "RTX 5070",
+    { "pl": "Monitory 280 Hz", "en": "280 Hz monitors", "uk": "Монітори 280 Гц", "ru": "Мониторы 280 Гц" },
+    "HyperX · Logitech"
+  ],
+  "reviews": {
+    "rating": 5.0,
+    "count": 2,
+    "showRatingFrom": 15,
+    "url": "https://search.google.com/local/reviews?placeid=ChIJCSNm-EtbFkcRusTNGSbC7KY",
+    "writeUrl": "https://search.google.com/local/writereview?placeid=ChIJCSNm-EtbFkcRusTNGSbC7KY",
+    "quotes": [
+      {
+        "author": "Egor",
+        "stars": 5,
+        "lang": "ru",
+        "text": {
+          "ru": "админы про лучшие , клуб очень классный всем советую очень дешево, очень хорошая атмосфера. N1 pc club in krakow",
+          "pl": "Admini to profesjonaliści, najlepsi. Klub jest naprawdę świetny, polecam wszystkim. Bardzo tanio, bardzo dobra atmosfera. Klub PC nr 1 w Krakowie.",
+          "en": "The admins are pros, the best. The club is really great, I recommend it to everyone. Very cheap, very good atmosphere. No. 1 PC club in Kraków.",
+          "uk": "Адміни — профі, найкращі. Клуб дуже класний, усім раджу. Дуже дешево, дуже гарна атмосфера. ПК-клуб №1 у Кракові."
+        },
+        "translated": { "pl": "Przetłumaczono z rosyjskiego", "en": "Translated from Russian", "uk": "Перекладено з російської", "ru": "" }
+      }
+    ]
+  },
+  "faq": [
+    {
+      "q": { "pl": "Jak zarezerwować komputer?", "en": "How do I book a PC?", "uk": "Як забронювати комп'ютер?", "ru": "Как забронировать компьютер?" },
+      "a": {
+        "pl": "Zadzwoń pod numer {phone}, a zarezerwujemy dla Ciebie stanowisko.",
+        "en": "Call us at {phone} and we'll reserve a station for you.",
+        "uk": "Зателефонуйте за номером {phone}, і ми забронюємо для вас місце.",
+        "ru": "Позвоните по номеру {phone}, и мы забронируем для вас место."
+      }
+    },
+    {
+      "q": { "pl": "Ile kosztuje godzina gry?", "en": "How much is an hour of gaming?", "uk": "Скільки коштує година гри?", "ru": "Сколько стоит час игры?" },
+      "a": {
+        "pl": "Od {priceFrom}. Ceny wszystkich stref znajdziesz wyżej, w sekcji «Strefy i ceny».",
+        "en": "From {priceFrom}. Prices for every zone are listed above under «Zones & prices».",
+        "uk": "Від {priceFrom}. Ціни всіх зон — вище, у розділі «Зони та ціни».",
+        "ru": "От {priceFrom}. Цены всех зон — выше, в разделе «Зоны и цены»."
+      }
+    },
+    {
+      "q": { "pl": "Jak do was trafić?", "en": "How do I find you?", "uk": "Як вас знайти?", "ru": "Как вас найти?" },
+      "a": {
+        "pl": "Jesteśmy w centrum Krakowa: {address}. Przycisk «Trasa» poprowadzi Cię prosto do klubu.",
+        "en": "We're in central Kraków: {address}. The «Directions» button will take you straight to the club.",
+        "uk": "Ми в центрі Кракова: {address}. Кнопка «Маршрут» приведе вас прямо до клубу.",
+        "ru": "Мы в центре Кракова: {address}. Кнопка «Маршрут» приведёт вас прямо в клуб."
+      }
+    },
+    {
+      "q": { "pl": "Jak mogę zapłacić?", "en": "How can I pay?", "uk": "Як можна оплатити?", "ru": "Как можно оплатить?" },
+      "a": ""
+    },
+    {
+      "q": { "pl": "Od ilu lat można u was grać?", "en": "Is there an age limit?", "uk": "З якого віку можна грати?", "ru": "С какого возраста можно играть?" },
+      "a": ""
+    },
+    {
+      "q": { "pl": "Czy mogę przynieść własną myszkę, klawiaturę lub słuchawki?", "en": "Can I bring my own mouse, keyboard or headset?", "uk": "Чи можна прийти зі своєю мишею, клавіатурою чи навушниками?", "ru": "Можно ли прийти со своей мышью, клавиатурой или наушниками?" },
+      "a": ""
+    }
+  ],
+  "socials": [
+    { "network": "instagram", "url": "https://www.instagram.com/vade_krakow/" },
+    { "network": "telegram", "url": "https://t.me/vade_cyberclub" },
+    { "network": "tiktok", "url": "https://t.me/vade_cyberclub" },
+    { "network": "discord", "url": "https://t.me/vade_cyberclub" },
+    { "network": "youtube", "url": "https://t.me/vade_cyberclub" }
+  ],
+  "links": [
+    {
+      "id": "instagram",
+      "type": "social",
+      "icon": "instagram",
+      "url": "https://www.instagram.com/vade_krakow/",
+      "title": "Instagram",
+      "subtitle": { "pl": "@vade_krakow · nowości klubu", "en": "@vade_krakow · club news", "uk": "@vade_krakow · новини клубу", "ru": "@vade_krakow · новости клуба" }
+    },
+    {
+      "id": "telegram",
+      "type": "social",
+      "icon": "telegram",
+      "url": "https://t.me/vade_cyberclub",
+      "title": { "pl": "Czat na Telegramie", "en": "Telegram chat", "uk": "Чат у Telegram", "ru": "Чат в Telegram" },
+      "subtitle": { "pl": "VADE Community · dołącz do ekipy", "en": "VADE Community · join the crew", "uk": "VADE Community · долучайся", "ru": "VADE Community · присоединяйся" }
+    },
+    {
+      "id": "discord",
+      "type": "social",
+      "icon": "discord",
+      "url": "https://t.me/vade_cyberclub",
+      "title": { "pl": "Serwer Discord", "en": "Discord server", "uk": "Discord-сервер", "ru": "Discord-сервер" },
+      "subtitle": { "pl": "Znajdź ekipę do gry", "en": "Find teammates and parties", "uk": "Знайди тімейтів і пати", "ru": "Найди тиммейтов и пати" }
+    },
+    {
+      "id": "menu",
+      "icon": "utensils",
+      "url": "https://vade-restaurant.pl/a/bHVK-tJNz/section:kuchnia-menu",
+      "title": { "pl": "Menu baru", "en": "Bar menu", "uk": "Меню бару", "ru": "Меню бара" },
+      "subtitle": { "pl": "Napoje, przekąski i jedzenie", "en": "Drinks, snacks and food", "uk": "Напої, снеки та їжа", "ru": "Напитки, снеки и еда" }
+    },
+    {
+      "id": "tournaments",
+      "icon": "trophy",
+      "url": "https://t.me/vade_cyberclub",
+      "title": { "pl": "Turnieje", "en": "Tournaments", "uk": "Турніри", "ru": "Турниры" },
+      "subtitle": { "pl": "Harmonogram i zapisy", "en": "Schedule and sign-up", "uk": "Розклад і реєстрація", "ru": "Расписание и регистрация" }
+    },
+    {
+      "id": "partners",
+      "icon": "handshake",
+      "url": "https://t.me/vade_cyberclub",
+      "title": { "pl": "Współpraca", "en": "Partnerships", "uk": "Співпраця", "ru": "Сотрудничество" },
+      "subtitle": { "pl": "Dla marek i drużyn", "en": "For brands and teams", "uk": "Для брендів і команд", "ru": "Для брендов и команд" }
+    }
+  ],
+  "promoBar": {
+    "enabled": false,
+    "text": { "pl": "", "en": "", "uk": "", "ru": "" },
+    "url": "",
+    "startAt": null,
+    "endAt": null
+  }
+}

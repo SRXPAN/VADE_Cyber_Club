@@ -5,12 +5,13 @@
    • /api/, /admin, /book, не-GET, cross-origin запити, не-200, opaque, no-store і private не кешуються.
    Змінили список CORE нижче — збільште VERSION, щоб старий кеш видалився. */
 
-const VERSION = "vade-v11";
+const VERSION = "vade-v12";
 const CORE = [
   "./",
   "index.html",
   "styles.css",
   "config.js",
+  "content.default.json",
   "qr.js",
   "club-map.js",
   "app.js",
@@ -38,6 +39,7 @@ const ALLOWED_PATHS = new Set([
   "/styles.css",
   "/fonts.css",
   "/config.js",
+  "/content.default.json",
   "/qr.js",
   "/club-map.js",
   "/arena-map.js",

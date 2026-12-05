@@ -595,6 +595,77 @@ button {
   }
 }
 
+/* ---------- Промо-смужка (promoBar) ---------- */
+
+.promo-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 20px 0 12px;
+  padding: 10px 14px 10px 10px;
+  border: 1px solid rgba(46, 242, 196, 0.45);
+  border-radius: var(--radius);
+  background: #111b1b;
+  color: #f4f5fa;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: left;
+  text-decoration: none;
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+
+.hero__panel .promo-bar {
+  margin-top: 0;
+}
+
+.hero__panel .live + .promo-bar {
+  margin-top: 12px;
+}
+
+.promo-bar + .cta {
+  margin-top: 0;
+}
+
+.promo-bar:not(.promo-bar--static):hover {
+  border-color: var(--accent);
+  background: #142222;
+  transform: translateY(-1px);
+}
+
+.promo-bar__badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 800 11px/1 var(--font-display);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.promo-bar__ico {
+  width: 14px;
+  height: 14px;
+}
+
+.promo-bar__text {
+  flex: 1;
+  min-width: 0;
+  color: #f4f5fa;
+}
+
+.promo-bar__arrow {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+
 /* ---------- Головна кнопка (бронювання) ---------- */
 
 .cta {
@@ -1284,6 +1355,35 @@ button {
 
 .hours__time {
   font-variant-numeric: tabular-nums;
+}
+
+.hours__note {
+  color: var(--accent-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.hours-exceptions {
+  border-top: 1px solid var(--border);
+}
+
+.hours-exceptions__title {
+  margin: 0;
+  padding: 10px 16px 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.hours--exceptions {
+  padding-top: 2px;
+}
+
+.hours__exception {
+  color: var(--text);
+  font-size: 13.5px;
 }
 
 .address {

@@ -69,41 +69,15 @@ window.VADE_CONFIG = {
     mapsUrl: "https://maps.app.goo.gl/o9F7oyFsjJJKZTmV9"                                         // картка клубу в Google Maps
   },
 
-  // Головна кнопка. Онлайн-бронювання клуб поки не має, тому кнопка дзвонить у клуб.
-  // ЗАМІНИТИ, коли з'явиться бронювання в SENET: вставте посилання в url (UTM-мітки з біо додадуться до нього самі)
-  // і змініть subtitle, напр. { pl: "Online w minutę, bez dzwonienia", en: "Online in a minute, no calls", ... }.
-  booking: {
-    url: "tel:+48515588475",
-    title:    { pl: "Zarezerwuj PC",    en: "Book a PC",        uk: "Забронювати ПК",    ru: "Забронировать ПК" },
-    subtitle: { pl: "Zadzwoń: {phone}", en: "Call us: {phone}", uk: "Дзвоніть: {phone}", ru: "Звоните: {phone}" }
-  },
-
-  // Смужка «залізо» одним рядком під кнопкою бронювання: геймер за секунду бачить рівень клубу.
-  // Порожній список ([]) — смужка не показується.
-  highlights: [
-    "RTX 5070",
-    { pl: "Monitory 280 Hz", en: "280 Hz monitors", uk: "Монітори 280 Гц", ru: "Мониторы 280 Гц" },
-    "HyperX · Logitech"
-  ],
-
-  // Ігри під смужкою «залізо». ЗАМІНИТИ: залиште лише ті, що справді встановлені на ПК клубу.
-  // Порожній список ([]) — ряд ігор не показується.
-  games: ["CS2", "Valorant", "Dota 2", "League of Legends", "Fortnite"],
-
-  // Червона кнопка «наживо» над посиланнями. Показується ЛИШЕ коли active: true і є url.
-  // Увімкніть на час стріму турніру, після стріму — поверніть false.
-  liveStream: {
-    active: false,
-    url: "",                                       // ЗАМІНИТИ: посилання на Twitch / YouTube / Kick
-    text:     { pl: "Transmisja na żywo", en: "Live stream", uk: "Пряма трансляція", ru: "Прямая трансляция" },
-    subtitle: { pl: "Oglądaj teraz",      en: "Watch now",   uk: "Дивитися зараз",   ru: "Смотреть сейчас" }
-  },
+  // Часто змінюваний контент (booking, highlights, games, liveStream, socials, links,
+  // zones, packages, reviews, faq, hours, promoBar) винесено у content.default.json
+  // і може динамічно оновлюватися через /api/site-content.
 
   // Вільні / зайняті ПК: бейдж «🟢 12 wolnych PC» у шапці й секція з усіма ПК по зонах.
   // Дані надсилає Vade Launcher з головного ПК (functions/api/club-status.js, зони Regular → Standard, Stream → Streamer)
   // або агент з кожного комп'ютера (папка agent/, functions/api/report.js), а сайт читає їх з /api/status.
   // Поки жоден ПК не звітував (або сайт відкрито не з Cloudflare) — нічого не показується.
-  // Назва зони перекладається, якщо збігається з назвою зони в zones нижче.
+  // Назва зони перекладається, якщо збігається з назвою зони в zones.
   availability: {
     enabled: true,
     endpoint: "/api/status",
@@ -111,60 +85,6 @@ window.VADE_CONFIG = {
     tvRefreshSeconds: 7,                           // як часто оновлювати сторінку телевізора (/tv)
     showGrid: true                                 // false — лише бейдж у шапці, без секції з усіма ПК
   },
-
-  // Іконки соцмереж під логотипом.
-  // Доступні: instagram, tiktok, telegram, discord, youtube, facebook, whatsapp, viber, x
-  socials: [
-    { network: "instagram", url: "https://www.instagram.com/vade_krakow/" },
-    { network: "telegram",  url: "https://t.me/vade_cyberclub" },      // група «VADE Community» з картки Google Maps
-    { network: "tiktok",    url: "https://t.me/vade_cyberclub" },      // ЗАМІНИТИ, коли з'явиться
-    { network: "discord",   url: "https://t.me/vade_cyberclub" },      // ЗАМІНИТИ, коли з'явиться
-    { network: "youtube",   url: "https://t.me/vade_cyberclub" }    // ЗАМІНИТИ, коли з'явиться
-  ],
-
-  // Кнопки-посилання.
-  // icon: будь-яка соцмережа зі списку вище або phone, utensils, trophy, handshake, map-pin, gamepad-2, monitor, link
-  // type: "link" (звичайне), "social", "phone" (url і підпис підставляться з contacts)
-  // Окремої кнопки дзвінка немає, бо дзвонить головна кнопка. Коли booking.url стане онлайн-бронюванням,
-  // додайте її сюди: { id: "phone", type: "phone", icon: "phone", title: { pl: "Zadzwoń", en: "Call us", uk: "Подзвонити", ru: "Позвонить" } }
-  links: [
-    {
-      id: "instagram", type: "social", icon: "instagram",
-      url: "https://www.instagram.com/vade_krakow/",
-      title:    "Instagram",
-      subtitle: { pl: "@vade_krakow · nowości klubu", en: "@vade_krakow · club news", uk: "@vade_krakow · новини клубу", ru: "@vade_krakow · новости клуба" }
-    },
-    {
-      id: "telegram", type: "social", icon: "telegram",
-      url: "https://t.me/vade_cyberclub",
-      title:    { pl: "Czat na Telegramie", en: "Telegram chat", uk: "Чат у Telegram", ru: "Чат в Telegram" },
-      subtitle: { pl: "VADE Community · dołącz do ekipy", en: "VADE Community · join the crew", uk: "VADE Community · долучайся", ru: "VADE Community · присоединяйся" }
-    },
-    {
-      id: "discord", type: "social", icon: "discord",
-      url: "https://t.me/vade_cyberclub",                                     // ЗАМІНИТИ, коли з'явиться сервер. Поки порожньо — кнопку приховано
-      title:    { pl: "Serwer Discord", en: "Discord server", uk: "Discord-сервер", ru: "Discord-сервер" },
-      subtitle: { pl: "Znajdź ekipę do gry", en: "Find teammates and parties", uk: "Знайди тімейтів і пати", ru: "Найди тиммейтов и пати" }
-    },
-    {
-      id: "menu", icon: "utensils",
-      url: "https://vade-restaurant.pl/a/bHVK-tJNz/section:kuchnia-menu",                                     // ЗАМІНИТИ, якщо є меню бару
-      title:    { pl: "Menu baru", en: "Bar menu", uk: "Меню бару", ru: "Меню бара" },
-      subtitle: { pl: "Napoje, przekąski i jedzenie", en: "Drinks, snacks and food", uk: "Напої, снеки та їжа", ru: "Напитки, снеки и еда" }
-    },
-    {
-      id: "tournaments", icon: "trophy",
-      url: "https://t.me/vade_cyberclub",                                     // ЗАМІНИТИ, коли буде розклад турнірів
-      title:    { pl: "Turnieje", en: "Tournaments", uk: "Турніри", ru: "Турниры" },
-      subtitle: { pl: "Harmonogram i zapisy", en: "Schedule and sign-up", uk: "Розклад і реєстрація", ru: "Расписание и регистрация" }
-    },
-    {
-      id: "partners", icon: "handshake",
-      url: "https://t.me/vade_cyberclub",                                     // url порожній — кнопку приховано
-      title:    { pl: "Współpraca", en: "Partnerships", uk: "Співпраця", ru: "Сотрудничество" },
-      subtitle: { pl: "Dla marek i drużyn", en: "For brands and teams", uk: "Для брендів і команд", ru: "Для брендов и команд" }
-    }
-  ],
 
   // Галерея. Покладіть фото у форматі WebP в assets/photos/ і вкажіть src, напр. "assets/photos/hall.webp"
   // (рекомендовано 1200×900, до ~150 КБ). Фото вантажаться ліниво — лише коли до них догортають.
@@ -186,179 +106,11 @@ window.VADE_CONFIG = {
   // Таблиця має бути відкрита «Усім, хто має посилання». Порожньо ("") — таблиця не використовується.
   galleryCsvUrl: "https://docs.google.com/spreadsheets/d/1JooBw8fcSRMyDTSVRKVBTN-owocGt1lloHOsiaWjEkw/export?format=csv&gid=0",
 
-  // Зони та ціни.
-  // Ціни — за чинним цінником клубу (за 1 годину, у PLN).
-  // Зона без ціни (price: "" і без rates) на сайті не показується, а поки жодна зона не має ціни — уся секція прихована.
-  // Ціна — число, напр. price: 12 або 12.5 (кома чи крапка підставиться за мовою).
-  // Якщо ціна залежить від дня тижня — замість price впишіть rates: рядки «дні + години + ціна».
-  // unit — одиниця часу; якщо не вказати, буде «h / год / час» з ui.zones.unit.
-  zones: [
-    {
-      name: { pl: "Standard", en: "Standard", uk: "Стандарт", ru: "Стандарт" },
-      rates: [
-        {
-          days:  { pl: "Pn – Czw", en: "Mon – Thu", uk: "Пн – Чт", ru: "Пн – Чт" },
-          hours: { pl: "pn 06:00 → czw 24:00", en: "Mon 06:00 → Thu 24:00", uk: "пн 06:00 → чт 24:00", ru: "пн 06:00 → чт 24:00" },
-          price: 7
-        },
-        {
-          days:  { pl: "Pt – Nd", en: "Fri – Sun", uk: "Пт – Нд", ru: "Пт – Вс" },
-          hours: { pl: "pt 00:00 → pn 06:00", en: "Fri 00:00 → Mon 06:00", uk: "пт 00:00 → пн 06:00", ru: "пт 00:00 → пн 06:00" },
-          price: 10
-        }
-      ],
-      // На картці — 3 головні пункти. Повний комплект: навушники HyperX Cloud III, миша HyperX Pulsefire Haste 2,
-      // клавіатура HyperX Alloy Origins Core PBT (HX Blue).
-      specs: [
-        "RTX 5070",
-        { pl: "Monitor 280 Hz",  en: "280 Hz monitor", uk: "Монітор 280 Гц", ru: "Монитор 280 Гц" },
-        { pl: "Peryferia HyperX", en: "HyperX gear",    uk: "Девайси HyperX", ru: "Девайсы HyperX" }
-      ]
-    },
-    {
-      name: { pl: "Streamer", en: "Streamer", uk: "Стрімерська", ru: "Стримерская" },
-      rates: [
-        {
-          days:  { pl: "Pn – Czw", en: "Mon – Thu", uk: "Пн – Чт", ru: "Пн – Чт" },
-          hours: { pl: "pn 06:00 → czw 24:00", en: "Mon 06:00 → Thu 24:00", uk: "пн 06:00 → чт 24:00", ru: "пн 06:00 → чт 24:00" },
-          price: 10
-        },
-        {
-          days:  { pl: "Pt – Nd", en: "Fri – Sun", uk: "Пт – Нд", ru: "Пт – Вс" },
-          hours: { pl: "pt 00:00 → pn 06:00", en: "Fri 00:00 → Mon 06:00", uk: "пт 00:00 → пн 06:00", ru: "пт 00:00 → пн 06:00" },
-          price: 13
-        }
-      ],
-      featured: true,
-      badge: { pl: "Hit", en: "Top pick", uk: "Хіт", ru: "Хит" },
-      // Повний комплект: бездротові навушники HyperX Cloud III Wireless, миша Logitech G Pro X Superlight 2,
-      // клавіатура Logitech G413 TKL.
-      specs: [
-        "RTX 5070",
-        { pl: "2× monitor 280 Hz", en: "2× 280 Hz monitors", uk: "2× монітори 280 Гц", ru: "2× монитора 280 Гц" },
-        { pl: "Bezprzewodowa mysz i słuchawki", en: "Wireless mouse & headset", uk: "Бездротові миша й навушники", ru: "Беспроводные мышь и наушники" }
-      ]
-    },
-    {
-      name: { pl: "PS5", en: "PS5", uk: "PS5", ru: "PS5" },
-      price: "",
-      specs: [
-        "PlayStation 5",
-        { pl: "Telewizor 65″ 4K", en: "65″ 4K TV",       uk: "Телевізор 65″ 4K", ru: "Телевизор 65″ 4K" },
-        { pl: "Do 4 graczy",      en: "Up to 4 players", uk: "До 4 гравців",     ru: "До 4 игроков" }
-      ]
-    },
-    {
-      name: { pl: "Bootcamp 5×5", en: "Bootcamp 5×5", uk: "Bootcamp 5×5", ru: "Bootcamp 5×5" },
-      price: "",
-      specs: [
-        { pl: "5 PC obok siebie",    en: "5 PCs side by side",     uk: "5 ПК поруч",           ru: "5 ПК рядом" },
-        { pl: "Dla drużyn",          en: "For teams",              uk: "Для команд",           ru: "Для команд" },
-        { pl: "Treningi i turnieje", en: "Practice & tournaments", uk: "Тренування і турніри", ru: "Тренировки и турниры" }
-      ]
-    }
-  ],
-  // Пакети — широкі картки під зонами. Пакет без ціни (price: "") не показується.
-  // unit — за що ціна («pakiet»); details — що входить; hours — коли діє; bonus — подарунок у комплекті (можна "").
-  packages: [
-    {
-      name:    { pl: "Pakiet nocny", en: "Night package", uk: "Нічний пакет", ru: "Ночной пакет" },
-      price:   55,
-      unit:    { pl: "pakiet", en: "package", uk: "пакет", ru: "пакет" },
-      details: { pl: "6 godzin gry", en: "6 hours of play", uk: "6 годин гри", ru: "6 часов игры" },
-      hours:   { pl: "pt 00:00 → pn 06:00", en: "Fri 00:00 → Mon 06:00", uk: "пт 00:00 → пн 06:00", ru: "пт 00:00 → пн 06:00" },
-      bonus:   { pl: "+ Monster Energy w zestawie", en: "+ Monster Energy included", uk: "+ Monster Energy у комплекті", ru: "+ Monster Energy в комплекте" }
-    }
-  ],
   zonesNote: {
     pl: "Ceny za 1 godzinę, wszystkie ceny w PLN.",
     en: "Prices per hour, all prices in PLN.",
     uk: "Ціни за 1 годину, усі ціни в PLN.",
     ru: "Цены за 1 час, все цены в PLN."
-  },
-
-  // Відгуки Google. Оновлюйте rating і count вручну з картки Google Maps.
-  // Рейтинг у шапці («★ 5,0 · 15 opinii») з'являється лише від showRatingFrom відгуків:
-  // 5,0 з двох відгуків виглядає непереконливо. Секція «Opinie» з цитатами й кнопкою «Wystaw opinię» видна завжди.
-  // writeUrl зручно надрукувати як QR-код на рецепції — так відгуки збираються найшвидше.
-  reviews: {
-    rating: 5.0,
-    count: 2,                                      // станом на 01.10.2026
-    showRatingFrom: 15,
-    url: "https://search.google.com/local/reviews?placeid=ChIJCSNm-EtbFkcRusTNGSbC7KY",
-    writeUrl: "https://search.google.com/local/writereview?placeid=ChIJCSNm-EtbFkcRusTNGSbC7KY",
-    // Справжні відгуки з Google. lang — мова оригіналу: нею відгук показується без змін, іншими — з позначкою «переклад».
-    quotes: [
-      {
-        author: "Egor",
-        stars: 5,
-        lang: "ru",
-        text: {
-          ru: "админы про лучшие , клуб очень классный всем советую очень дешево, очень хорошая атмосфера. N1 pc club in krakow",
-          pl: "Admini to profesjonaliści, najlepsi. Klub jest naprawdę świetny, polecam wszystkim. Bardzo tanio, bardzo dobra atmosfera. Klub PC nr 1 w Krakowie.",
-          en: "The admins are pros, the best. The club is really great, I recommend it to everyone. Very cheap, very good atmosphere. No. 1 PC club in Kraków.",
-          uk: "Адміни — профі, найкращі. Клуб дуже класний, усім раджу. Дуже дешево, дуже гарна атмосфера. ПК-клуб №1 у Кракові."
-        },
-        translated: { pl: "Przetłumaczono z rosyjskiego", en: "Translated from Russian", uk: "Перекладено з російської", ru: "" }
-      }
-    ]
-  },
-
-  // Часті питання. Питання з порожньою відповіддю (a: "") на сайті не показується.
-  // У відповідях можна писати {phone}, {address} і {priceFrom} (найнижча ціна з zones, напр. «5 zł/h»).
-  faq: [
-    {
-      q: { pl: "Jak zarezerwować komputer?", en: "How do I book a PC?", uk: "Як забронювати комп'ютер?", ru: "Как забронировать компьютер?" },
-      a: {
-        pl: "Zadzwoń pod numer {phone}, a zarezerwujemy dla Ciebie stanowisko.",
-        en: "Call us at {phone} and we'll reserve a station for you.",
-        uk: "Зателефонуйте за номером {phone}, і ми забронюємо для вас місце.",
-        ru: "Позвоните по номеру {phone}, и мы забронируем для вас место."
-      }
-    },
-    {
-      q: { pl: "Ile kosztuje godzina gry?", en: "How much is an hour of gaming?", uk: "Скільки коштує година гри?", ru: "Сколько стоит час игры?" },
-      a: {
-        pl: "Od {priceFrom}. Ceny wszystkich stref znajdziesz wyżej, w sekcji «Strefy i ceny».",
-        en: "From {priceFrom}. Prices for every zone are listed above under «Zones & prices».",
-        uk: "Від {priceFrom}. Ціни всіх зон — вище, у розділі «Зони та ціни».",
-        ru: "От {priceFrom}. Цены всех зон — выше, в разделе «Зоны и цены»."
-      }
-    },
-    {
-      q: { pl: "Jak do was trafić?", en: "How do I find you?", uk: "Як вас знайти?", ru: "Как вас найти?" },
-      // ЗАМІНИТИ: допишіть, як знайти вхід (з вулиці, двір, поверх, вивіска) — це найбільше допомагає новим гостям
-      a: {
-        pl: "Jesteśmy w centrum Krakowa: {address}. Przycisk «Trasa» poprowadzi Cię prosto do klubu.",
-        en: "We're in central Kraków: {address}. The «Directions» button will take you straight to the club.",
-        uk: "Ми в центрі Кракова: {address}. Кнопка «Маршрут» приведе вас прямо до клубу.",
-        ru: "Мы в центре Кракова: {address}. Кнопка «Маршрут» приведёт вас прямо в клуб."
-      }
-    },
-    {
-      q: { pl: "Jak mogę zapłacić?", en: "How can I pay?", uk: "Як можна оплатити?", ru: "Как можно оплатить?" },
-      a: ""                                        // ЗАМІНИТИ: напр. { pl: "Kartą, BLIK-iem lub gotówką.", en: "By card, BLIK or cash.", uk: "Карткою, BLIK або готівкою.", ru: "Картой, BLIK или наличными." }
-    },
-    {
-      q: { pl: "Od ilu lat można u was grać?", en: "Is there an age limit?", uk: "З якого віку можна грати?", ru: "С какого возраста можно играть?" },
-      a: ""                                        // ЗАМІНИТИ: правила клубу щодо віку
-    },
-    {
-      q: { pl: "Czy mogę przynieść własną myszkę, klawiaturę lub słuchawki?", en: "Can I bring my own mouse, keyboard or headset?", uk: "Чи можна прийти зі своєю мишею, клавіатурою чи навушниками?", ru: "Можно ли прийти со своей мышью, клавиатурой или наушниками?" },
-      a: ""                                        // ЗАМІНИТИ: правила клубу щодо своїх девайсів
-    }
-  ],
-
-  // Графік з Google Maps: щодня 12:00–00:00.
-  // Формат: "12:00-00:00" (через північ теж можна), "24h" — цілодобово, "closed" — вихідний
-  hours: {
-    mon: "12:00-00:00",
-    tue: "12:00-00:00",
-    wed: "12:00-00:00",
-    thu: "12:00-06:00",
-    fri: "12:00-06:00",
-    sat: "12:00-06:00",
-    sun: "12:00-00:00"
   },
 
   /* ---------- Аналітика та трекери ----------
@@ -467,9 +219,10 @@ window.VADE_CONFIG = {
     },
 
     hours: {
-      today:  { pl: "dziś",      en: "today",         uk: "сьогодні",   ru: "сегодня" },
-      dayOff: { pl: "Nieczynne", en: "Closed",        uk: "Вихідний",   ru: "Выходной" },
-      allDay: { pl: "Całą dobę", en: "Open 24 hours", uk: "Цілодобово", ru: "Круглосуточно" }
+      today:      { pl: "dziś",              en: "today",         uk: "сьогодні",   ru: "сегодня" },
+      dayOff:     { pl: "Nieczynne",         en: "Closed",        uk: "Вихідний",   ru: "Выходной" },
+      allDay:     { pl: "Całą dobę",         en: "Open 24 hours", uk: "Цілодобово", ru: "Круглосуточно" },
+      exceptions: { pl: "Wyjątki w grafiku", en: "Special hours", uk: "Особливі дні", ru: "Особые дни" }
     },
 
     location: {
@@ -495,6 +248,11 @@ window.VADE_CONFIG = {
 
     live: {
       badge: { pl: "Na żywo", en: "Live", uk: "Наживо", ru: "В эфире" }
+    },
+
+    promo: {
+      badge: { pl: "Promo",             en: "Promo",             uk: "Акція",             ru: "Акция" },
+      label: { pl: "Oferta promocyjna", en: "Promotional offer", uk: "Акційна пропозиція", ru: "Акционное предложение" }
     },
 
     // Вільні ПК. Форми множини: one — 1, few — 2–4, many — 5+ (для польської, української й російської)
