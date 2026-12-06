@@ -17,12 +17,12 @@
         {
           "days": { "pl": "Pn – Czw", "en": "Mon – Thu", "uk": "Пн – Чт", "ru": "Пн – Чт" },
           "hours": { "pl": "pn 06:00 → czw 24:00", "en": "Mon 06:00 → Thu 24:00", "uk": "пн 06:00 → чт 24:00", "ru": "пн 06:00 → чт 24:00" },
-          "price": 7
+          "price": 10
         },
         {
           "days": { "pl": "Pt – Nd", "en": "Fri – Sun", "uk": "Пт – Нд", "ru": "Пт – Вс" },
           "hours": { "pl": "pt 00:00 → pn 06:00", "en": "Fri 00:00 → Mon 06:00", "uk": "пт 00:00 → пн 06:00", "ru": "пт 00:00 → пн 06:00" },
-          "price": 10
+          "price": 13
         }
       ],
       "specs": [
@@ -37,12 +37,12 @@
         {
           "days": { "pl": "Pn – Czw", "en": "Mon – Thu", "uk": "Пн – Чт", "ru": "Пн – Чт" },
           "hours": { "pl": "pn 06:00 → czw 24:00", "en": "Mon 06:00 → Thu 24:00", "uk": "пн 06:00 → чт 24:00", "ru": "пн 06:00 → чт 24:00" },
-          "price": 10
+          "price": 12
         },
         {
           "days": { "pl": "Pt – Nd", "en": "Fri – Sun", "uk": "Пт – Нд", "ru": "Пт – Вс" },
           "hours": { "pl": "pt 00:00 → pn 06:00", "en": "Fri 00:00 → Mon 06:00", "uk": "пт 00:00 → пн 06:00", "ru": "пт 00:00 → пн 06:00" },
-          "price": 13
+          "price": 15
         }
       ],
       "featured": true,
@@ -166,7 +166,7 @@
     { "network": "instagram", "url": "https://www.instagram.com/vade_krakow/" },
     { "network": "telegram", "url": "https://t.me/vade_cyberclub" },
     { "network": "tiktok", "url": "https://t.me/vade_cyberclub" },
-    { "network": "discord", "url": "https://t.me/vade_cyberclub" },
+    { "network": "discord", "url": "https://discord.com/invite/MBpTPhzHB" },
     { "network": "youtube", "url": "https://t.me/vade_cyberclub" }
   ],
   "links": [
@@ -190,7 +190,7 @@
       "id": "discord",
       "type": "social",
       "icon": "discord",
-      "url": "https://t.me/vade_cyberclub",
+      "url": "https://discord.com/invite/MBpTPhzHB",
       "title": { "pl": "Serwer Discord", "en": "Discord server", "uk": "Discord-сервер", "ru": "Discord-сервер" },
       "subtitle": { "pl": "Znajdź ekipę do gry", "en": "Find teammates and parties", "uk": "Знайди тімейтів і пати", "ru": "Найди тиммейтов и пати" }
     },
