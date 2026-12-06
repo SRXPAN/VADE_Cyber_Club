@@ -13,6 +13,21 @@ function isSafeMediaImageUrl(v) {
   return typeof v === "string" && MEDIA_IMAGE_URL_RE.test(v.trim());
 }
 
+// packages/protocol/src/schedule.ts
+var DAY = 1440;
+function parseHHMM(value) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+}
+function formatHHMM(minuteOfDay) {
+  const v = (Math.round(minuteOfDay) % DAY + DAY) % DAY;
+  return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`;
+}
+
 // packages/protocol/src/warsawTime.ts
 var WARSAW_TIMEZONE = "Europe/Warsaw";
 var CTRL_RE = /[\u0000-\u001f\u007f]/g;
@@ -87,14 +102,24 @@ var TV_SCENE_TYPES = [
   "announcement",
   "night"
 ];
+var TV_SEASONAL_THEMES = ["none", "snow", "halloween"];
 var TV_LIMITS = {
   maxSlides: 8,
   maxQrCards: 4,
   maxScreens: 64,
   maxScenes: 24,
+  maxScheduleRules: 24,
   minDurationSec: 5,
   maxDurationSec: 30,
   defaultDurationSec: 8,
+  minFocus: 0,
+  maxFocus: 100,
+  minZoom: 1,
+  maxZoom: 2,
+  minTickerSpeed: 20,
+  maxTickerSpeed: 200,
+  defaultTickerSpeed: 70,
+  maxTickerTextLen: 400,
   minPort: 1024,
   maxPort: 65535,
   maxDataUrlBytes: 15e5
@@ -244,6 +269,79 @@ function sanitizeTvStreamUrl(raw) {
   if (!resolveStreamEmbedUrl(cleaned)) return "";
   return new URL(cleaned).toString();
 }
+function sanitizeTimeHHMM(raw) {
+  if (typeof raw !== "string") return void 0;
+  const m = parseHHMM(raw);
+  return m === null ? void 0 : formatHHMM(m);
+}
+function sanitizeDays(raw) {
+  if (!Array.isArray(raw)) return void 0;
+  const set = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    const n = Number(item);
+    if (Number.isInteger(n) && n >= 0 && n <= 6) {
+      set.add(n);
+    }
+  }
+  return set.size > 0 ? [...set].sort((a, b) => a - b) : void 0;
+}
+function sanitizeFocus(raw) {
+  if (raw === null || raw === void 0 || raw === "") return void 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return void 0;
+  return Math.min(TV_LIMITS.maxFocus, Math.max(TV_LIMITS.minFocus, Math.round(n)));
+}
+function sanitizeZoom(raw) {
+  if (raw === null || raw === void 0 || raw === "") return void 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return void 0;
+  const clamped = Math.min(TV_LIMITS.maxZoom, Math.max(TV_LIMITS.minZoom, n));
+  return Math.round(clamped * 100) / 100;
+}
+function sanitizeSeasonalTheme(raw) {
+  return raw === "none" || raw === "snow" || raw === "halloween" ? raw : void 0;
+}
+function sanitizeTicker(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const rec = raw;
+  const enabled = rec.enabled === true;
+  const speed = clampInt(rec.speed, TV_LIMITS.minTickerSpeed, TV_LIMITS.maxTickerSpeed, TV_LIMITS.defaultTickerSpeed);
+  const rawText = rec.text && typeof rec.text === "object" && !Array.isArray(rec.text) ? rec.text : {};
+  const text = {};
+  const cleanText = (v) => typeof v === "string" ? v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, TV_LIMITS.maxTickerTextLen) : "";
+  const pl = cleanText(rawText.pl);
+  const ua = cleanText(rawText.ua ?? rawText.uk);
+  const en = cleanText(rawText.en);
+  if (pl) text.pl = pl;
+  if (ua) text.ua = ua;
+  if (en) text.en = en;
+  return { enabled, speed, text };
+}
+function toPublicTicker(ticker) {
+  if (!ticker) return void 0;
+  const text = {};
+  for (const key of ["pl", "ua", "en"]) {
+    const v = ticker.text[key];
+    if (v && !isWifiQrText(v) && !looksLikeWifiLabel(v)) text[key] = v;
+  }
+  return { enabled: ticker.enabled, speed: ticker.speed, text };
+}
+function sanitizeScreenSchedule(raw, validSceneIds) {
+  if (!Array.isArray(raw) || raw.length === 0) return void 0;
+  const rules = [];
+  for (const item of raw) {
+    if (rules.length >= TV_LIMITS.maxScheduleRules) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item;
+    const from = sanitizeTimeHHMM(rec.from);
+    const to = sanitizeTimeHHMM(rec.to);
+    const sceneId = typeof rec.sceneId === "string" ? rec.sceneId.trim() : "";
+    if (!from || !to || !validSceneIds.has(sceneId)) continue;
+    const days = sanitizeDays(rec.days) ?? [];
+    rules.push({ days, from, to, sceneId });
+  }
+  return rules.length > 0 ? rules : void 0;
+}
 function sanitizeSlides(rawSlides, defaultSlideDurationSec, isValidImage) {
   const slideIds = /* @__PURE__ */ new Set();
   const slides = [];
@@ -258,7 +356,13 @@ function sanitizeSlides(rawSlides, defaultSlideDurationSec, isValidImage) {
     const durationSec = s.durationSec != null && s.durationSec !== "" ? clampInt(s.durationSec, TV_LIMITS.minDurationSec, TV_LIMITS.maxDurationSec, defaultSlideDurationSec) : void 0;
     const startAt = sanitizeTimestampIso(s.startAt);
     const endAt = sanitizeTimestampIso(s.endAt);
+    const days = sanitizeDays(s.days);
+    const timeFrom = sanitizeTimeHHMM(s.timeFrom);
+    const timeTo = sanitizeTimeHHMM(s.timeTo);
     const tags = sanitizeSlideTags(s.tags);
+    const focusX = sanitizeFocus(s.focusX);
+    const focusY = sanitizeFocus(s.focusY);
+    const zoom = sanitizeZoom(s.zoom);
     slides.push({
       id: cleanUniqueId(s.id, slideIds, "slide"),
       enabled: s.enabled !== false,
@@ -269,7 +373,13 @@ function sanitizeSlides(rawSlides, defaultSlideDurationSec, isValidImage) {
       ...durationSec !== void 0 ? { durationSec } : {},
       ...startAt !== null ? { startAt } : {},
       ...endAt !== null ? { endAt } : {},
-      ...tags ? { tags } : {}
+      ...days ? { days } : {},
+      ...timeFrom ? { timeFrom } : {},
+      ...timeTo ? { timeTo } : {},
+      ...tags ? { tags } : {},
+      ...focusX !== void 0 ? { focusX } : {},
+      ...focusY !== void 0 ? { focusY } : {},
+      ...zoom !== void 0 ? { zoom } : {}
     });
   }
   return slides;
@@ -351,6 +461,8 @@ function sanitizeSceneOptions(type, rawOpts) {
     if (typeof src.showPackages === "boolean") out.showPackages = src.showPackages;
   } else if (type === "promo_full") {
     if (typeof src.showClock === "boolean") out.showClock = src.showClock;
+  } else if (type === "map_promo" || type === "map_only") {
+    if (typeof src.largeCounters === "boolean") out.largeCounters = src.largeCounters;
   }
   return Object.keys(out).length > 0 ? out : void 0;
 }
@@ -393,10 +505,14 @@ function sanitizeScreens(rawScreens, validSceneIds, fallbackSceneId) {
     const name = typeof rec.name === "string" ? rec.name.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 60) : "";
     const rawSceneId = typeof rec.sceneId === "string" ? rec.sceneId.trim() : "";
     const sceneId = validSceneIds.has(rawSceneId) ? rawSceneId : fallbackSceneId;
+    const schedule = sanitizeScreenSchedule(rec.schedule, validSceneIds);
+    const seasonalTheme = sanitizeSeasonalTheme(rec.seasonalTheme);
     screens.push({
       id,
       name,
-      sceneId
+      sceneId,
+      ...schedule ? { schedule } : {},
+      ...seasonalTheme ? { seasonalTheme } : {}
     });
   }
   return screens;
@@ -484,13 +600,23 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
   const fallbackSceneId = scenes[0]?.id ?? DEFAULT_TV_SCENE_ID;
   const publicScenes = scenes.map(({ name: _name, ...rest }) => rest);
   const screens = sanitizeScreens(src.screens, validSceneIds, fallbackSceneId).map(
-    ({ id, sceneId }) => ({ id, sceneId })
+    ({ id, sceneId, schedule, seasonalTheme: screenTheme }) => ({
+      id,
+      sceneId,
+      ...schedule ? { schedule } : {},
+      ...screenTheme ? { seasonalTheme: screenTheme } : {}
+    })
   );
+  const seasonalThemeRaw = sanitizeSeasonalTheme(src.seasonalTheme);
+  const seasonalTheme = seasonalThemeRaw === "snow" || seasonalThemeRaw === "halloween" ? seasonalThemeRaw : void 0;
+  const ticker = toPublicTicker(sanitizeTicker(src.ticker));
   return {
     schemaVersion: TV_SCHEMA_VERSION,
     updatedAt,
     lang,
     defaultSlideDurationSec,
+    ...seasonalTheme ? { seasonalTheme } : {},
+    ...ticker ? { ticker } : {},
     slides,
     qrCards,
     scenes: publicScenes,
@@ -506,6 +632,7 @@ export {
   TV_SCENE_TYPES,
   TV_SCHEMA_VERSION,
   TV_SCREEN_ID_RE,
+  TV_SEASONAL_THEMES,
   defaultPublicTvConfig,
   defaultTvScenes,
   isSafePublicTvImageRef,

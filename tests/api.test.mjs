@@ -1332,6 +1332,66 @@ test("TV-13: v3 scenes are stored and served without names; screens keep {id, sc
   ]);
 });
 
+test("TV-14/15: /api/tv-config sanitizes & clamps schedules, slide days/crop ranges, ticker, and seasonalTheme without screen names", async () => {
+  const env = makeEnv();
+  const richPost = await tvConfigFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/tv-config", {
+        method: "POST",
+        token: env.ADMIN_TOKEN,
+        body: {
+          schemaVersion: 3,
+          seasonalTheme: "snow",
+          ticker: { enabled: true, speed: 500, text: { pl: "  Promocja!  ", uk: "  Акція  " } },
+          slides: [
+            {
+              id: "crop-slide",
+              imageDataUrl: TV_PNG,
+              mode: "image_only",
+              focusX: -15,
+              focusY: 200,
+              zoom: 3.4,
+              days: [6, 1, 9, 1],
+              timeFrom: "9:05",
+              timeTo: "22:00",
+            },
+          ],
+          scenes: [{ id: "main", name: "Secret Main", type: "map_promo", options: { largeCounters: true } }],
+          screens: [
+            {
+              id: "lobby-1",
+              name: "Secret Lobby",
+              sceneId: "main",
+              seasonalTheme: "halloween",
+              schedule: [{ days: [5, 6], from: "22:00", to: "06:00", sceneId: "main" }],
+            },
+          ],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(richPost.status, 200);
+  const richGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal(richGet.status, 200);
+  const richText = await richGet.text();
+  assert.ok(!richText.includes("Secret Lobby"));
+  assert.ok(!richText.includes("Secret Main"));
+  const richJson = JSON.parse(richText);
+  assert.equal(richJson.seasonalTheme, "snow");
+  assert.deepEqual(richJson.ticker, { enabled: true, speed: 200, text: { pl: "Promocja!", ua: "Акція" } });
+  assert.equal(richJson.slides[0].focusX, 0);
+  assert.equal(richJson.slides[0].focusY, 100);
+  assert.equal(richJson.slides[0].zoom, 2);
+  assert.deepEqual(richJson.slides[0].days, [1, 6]);
+  assert.equal(richJson.slides[0].timeFrom, "09:05");
+  assert.equal(richJson.slides[0].timeTo, "22:00");
+  assert.equal(richJson.scenes[0].options.largeCounters, true);
+  assert.equal(richJson.screens[0].name, undefined);
+  assert.equal(richJson.screens[0].seasonalTheme, "halloween");
+  assert.deepEqual(richJson.screens[0].schedule, [{ days: [5, 6], from: "22:00", to: "06:00", sceneId: "main" }]);
+});
+
 test("wrangler.toml defines [vars] LEGACY_TOKENS as string without secrets or long hex tokens", () => {
   const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const rawToml = readFileSync(resolve(rootDir, "wrangler.toml"), "utf8");

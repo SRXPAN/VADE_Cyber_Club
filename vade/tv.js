@@ -1,5 +1,332 @@
 "use strict";
 (() => {
+  // ../protocol/src/media.ts
+  var MEDIA_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  var MEDIA_MAX_VIDEO_BYTES = 30 * 1024 * 1024;
+
+  // ../protocol/src/schedule.ts
+  var DAY = 1440;
+  function parseHHMM(value) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h > 23 || min > 59) return null;
+    return h * 60 + min;
+  }
+  function formatHHMM(minuteOfDay) {
+    const v = (Math.round(minuteOfDay) % DAY + DAY) % DAY;
+    return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`;
+  }
+
+  // ../protocol/src/warsawTime.ts
+  var WARSAW_TIMEZONE = "Europe/Warsaw";
+  var CTRL_RE = /[\u0000-\u001f\u007f]/g;
+  var CLUB_TIME_ZONE = WARSAW_TIMEZONE;
+  var NAIVE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/;
+  var clubTzFormatter = null;
+  function clubTzOffsetMs(utcMs) {
+    if (!clubTzFormatter) {
+      clubTzFormatter = new Intl.DateTimeFormat("en-US", {
+        timeZone: CLUB_TIME_ZONE,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+      });
+    }
+    const p = {};
+    for (const part of clubTzFormatter.formatToParts(new Date(utcMs))) p[part.type] = part.value;
+    const wallMs = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
+    return wallMs - (utcMs - (utcMs % 1e3 + 1e3) % 1e3);
+  }
+  function parseNaiveClubDateTime(s) {
+    const m = NAIVE_DATE_TIME_RE.exec(s);
+    if (!m) return null;
+    const [y, mo, d, h = 0, mi = 0, sec = 0] = m.slice(1, 7).map((x) => x === void 0 ? 0 : Number(x));
+    const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+    if (h > 23 || mi > 59 || sec > 59) return null;
+    const wall = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
+    const check = new Date(wall);
+    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
+    const first = wall - clubTzOffsetMs(wall);
+    return wall - clubTzOffsetMs(first);
+  }
+  function sanitizeTimestamp(v) {
+    if (v === null || v === void 0 || v === "") return null;
+    if (typeof v === "number") {
+      return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
+    }
+    if (typeof v === "string") {
+      const s = v.replace(CTRL_RE, "").trim().slice(0, 64);
+      if (!s) return null;
+      if (NAIVE_DATE_TIME_RE.test(s)) {
+        const local = parseNaiveClubDateTime(s);
+        return local === null ? null : new Date(local).toISOString();
+      }
+      const ms = Date.parse(s);
+      if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+    }
+    return null;
+  }
+  function sanitizeTimestampIso(v) {
+    const ts = sanitizeTimestamp(v);
+    if (ts === null) return null;
+    return typeof ts === "number" ? new Date(ts).toISOString() : ts;
+  }
+
+  // ../protocol/src/tv.ts
+  var DEFAULT_TV_SCREEN_ID = "default";
+  var DEFAULT_TV_SCENE_ID = "map_promo";
+  var TV_SCREEN_ID_RE = /^[a-zA-Z0-9-]{1,32}$/;
+  var TV_SCENE_TYPES = [
+    "map_promo",
+    "map_only",
+    "promo_full",
+    "prices",
+    "stream",
+    "announcement",
+    "night"
+  ];
+  var TV_PUBLIC_MAX_BODY_BYTES = 4 * 1024 * 1024;
+  var HTTP_URL_RE = /^https?:\/\//i;
+  var INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  var INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  var WIFI_LABEL_RE = /wi-?fi|wlan|has[lł]o|пароль|password/i;
+  function isWifiQrText(v) {
+    return typeof v === "string" && /WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
+  }
+  function looksLikeWifiLabel(...texts) {
+    return texts.some((t) => typeof t === "string" && WIFI_LABEL_RE.test(t.replace(INVISIBLE_FORMAT_RE, "")));
+  }
+  var EDGE_INVISIBLE_OR_SPACE_RE = new RegExp(`^(?:${INVISIBLE_OR_SPACE_RE.source})+|(?:${INVISIBLE_OR_SPACE_RE.source})+$`, "g");
+  var TWITCH_HOSTS = /* @__PURE__ */ new Set(["twitch.tv", "www.twitch.tv", "m.twitch.tv", "player.twitch.tv"]);
+  var YOUTUBE_HOSTS = /* @__PURE__ */ new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtube-nocookie.com"]);
+  var TWITCH_CHANNEL_RE = /^[a-zA-Z0-9_]{1,32}$/;
+  var YOUTUBE_VIDEO_RE = /^[a-zA-Z0-9_-]{11}$/;
+  function resolveStreamEmbedUrl(rawUrl, parentHost = "localhost", muted = true) {
+    if (typeof rawUrl !== "string") return null;
+    const cleaned = rawUrl.replace(INVISIBLE_FORMAT_RE, "").trim();
+    if (!cleaned || cleaned.length > 300) return null;
+    let parsed;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (TWITCH_HOSTS.has(host)) {
+      let channel = "";
+      if (host === "player.twitch.tv") {
+        channel = (parsed.searchParams.get("channel") ?? "").trim();
+      } else {
+        const segs = parsed.pathname.split("/").filter(Boolean);
+        if (segs.length === 1) channel = segs[0] ?? "";
+      }
+      if (!TWITCH_CHANNEL_RE.test(channel)) return null;
+      const safeParent = /^[a-zA-Z0-9.-]{1,128}$/.test(parentHost) ? parentHost : "localhost";
+      const embedUrl = `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(safeParent)}&muted=${muted ? "true" : "false"}&autoplay=true`;
+      return { provider: "twitch", embedUrl, label: `twitch.tv/${channel}` };
+    }
+    if (YOUTUBE_HOSTS.has(host)) {
+      let videoId = "";
+      if (host === "youtu.be") {
+        videoId = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+      } else {
+        const segs = parsed.pathname.split("/").filter(Boolean);
+        if (parsed.pathname === "/watch") {
+          videoId = parsed.searchParams.get("v") ?? "";
+        } else if ((segs[0] === "embed" || segs[0] === "live") && segs[1]) {
+          videoId = segs[1];
+        }
+      }
+      if (!YOUTUBE_VIDEO_RE.test(videoId)) return null;
+      const embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=${muted ? "1" : "0"}&rel=0&modestbranding=1`;
+      return { provider: "youtube", embedUrl, label: `youtube.com/watch?v=${videoId}` };
+    }
+    return null;
+  }
+  function sanitizeTimeHHMM(raw) {
+    if (typeof raw !== "string") return void 0;
+    const m = parseHHMM(raw);
+    return m === null ? void 0 : formatHHMM(m);
+  }
+  function sanitizeDays(raw) {
+    if (!Array.isArray(raw)) return void 0;
+    const set = /* @__PURE__ */ new Set();
+    for (const item of raw) {
+      const n = Number(item);
+      if (Number.isInteger(n) && n >= 0 && n <= 6) {
+        set.add(n);
+      }
+    }
+    return set.size > 0 ? [...set].sort((a, b) => a - b) : void 0;
+  }
+  function sanitizeSeasonalTheme(raw) {
+    return raw === "none" || raw === "snow" || raw === "halloween" ? raw : void 0;
+  }
+  function sanitizeTvScreenId(raw, fallback = DEFAULT_TV_SCREEN_ID) {
+    if (typeof raw !== "string") return fallback;
+    const trimmed = raw.trim();
+    return TV_SCREEN_ID_RE.test(trimmed) ? trimmed : fallback;
+  }
+  function defaultTvScenes() {
+    return [{ id: DEFAULT_TV_SCENE_ID, name: "Map + Promo", type: "map_promo" }];
+  }
+  var WEEKDAY_MAP = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6
+  };
+  function getWallClockInTz(nowMs, tz) {
+    const d = new Date(nowMs);
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23"
+      }).formatToParts(d);
+      const get = (type) => parts.find((p) => p.type === type)?.value ?? "";
+      const day = WEEKDAY_MAP[get("weekday")] ?? d.getUTCDay();
+      let hour = Number(get("hour"));
+      if (hour === 24) hour = 0;
+      const min = Number(get("minute"));
+      const minute = (Number.isFinite(hour) ? hour : 0) * 60 + (Number.isFinite(min) ? min : 0);
+      return { day, prevDay: (day + 6) % 7, minute };
+    } catch {
+      return tz === WARSAW_TIMEZONE ? { day: d.getUTCDay(), prevDay: (d.getUTCDay() + 6) % 7, minute: d.getUTCHours() * 60 + d.getUTCMinutes() } : getWallClockInTz(nowMs, WARSAW_TIMEZONE);
+    }
+  }
+  function matchesDayTimeWindow(days, fromStr, toStr, day, prevDay, minute) {
+    const fromMin = parseHHMM(fromStr);
+    const toMin = parseHHMM(toStr);
+    if (fromMin === null || toMin === null) return false;
+    const onDay = (d) => !days || days.length === 0 || days.includes(d);
+    if (fromMin < toMin) return onDay(day) && minute >= fromMin && minute < toMin;
+    if (fromMin === toMin) return onDay(day);
+    return onDay(day) && minute >= fromMin || onDay(prevDay) && minute < toMin;
+  }
+  function parseSlideBoundMs(raw) {
+    const iso = sanitizeTimestampIso(raw);
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  function toNowMs(now) {
+    const ms = now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(String(now));
+    return Number.isFinite(ms) ? ms : Date.now();
+  }
+  function isSlideInDateWindow(slide, nowMs) {
+    const start = parseSlideBoundMs(slide?.startAt);
+    const end = parseSlideBoundMs(slide?.endAt);
+    if (start !== null && nowMs < start) return false;
+    if (end !== null && nowMs >= end) return false;
+    return true;
+  }
+  function isSlideActiveAt(slide, now = Date.now(), tz = WARSAW_TIMEZONE) {
+    if (!slide || typeof slide !== "object") return false;
+    const nowMs = toNowMs(now);
+    if (!isSlideInDateWindow(slide, nowMs)) return false;
+    const days = sanitizeDays(slide.days);
+    const timeFrom = sanitizeTimeHHMM(slide.timeFrom);
+    const timeTo = sanitizeTimeHHMM(slide.timeTo);
+    if (!days && !timeFrom && !timeTo) return true;
+    const { day, prevDay, minute } = getWallClockInTz(nowMs, tz || WARSAW_TIMEZONE);
+    if (timeFrom && timeTo) return matchesDayTimeWindow(days, timeFrom, timeTo, day, prevDay, minute);
+    if (days && !days.includes(day)) return false;
+    if (timeFrom) return minute >= (parseHHMM(timeFrom) ?? 0);
+    if (timeTo) return minute < (parseHHMM(timeTo) ?? 0);
+    return true;
+  }
+  var UTM_PARAMS = [
+    ["utm_source", "tv"],
+    ["utm_medium", "screen"]
+  ];
+  function appendTvQrUtm(qrText, screenId, siteUrl) {
+    if (typeof qrText !== "string") return "";
+    const trimmed = qrText.trim();
+    if (!trimmed || !HTTP_URL_RE.test(trimmed) || isWifiQrText(trimmed)) return trimmed;
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return trimmed;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return trimmed;
+    if (!siteUrl || !siteUrl.trim()) return trimmed;
+    try {
+      const site = siteUrl.trim();
+      const siteOrigin = new URL(site.includes("://") ? site : `https://${site}`);
+      const normHost = (h) => h.replace(/^www\./i, "").toLowerCase();
+      if (normHost(parsed.hostname) !== normHost(siteOrigin.hostname)) return trimmed;
+    } catch {
+      return trimmed;
+    }
+    const existing = new Set([...parsed.searchParams.keys()].map((k) => k.toLowerCase()));
+    for (const [key, value] of UTM_PARAMS) {
+      if (!existing.has(key)) parsed.searchParams.append(key, value);
+    }
+    if (!existing.has("utm_campaign")) parsed.searchParams.append("utm_campaign", sanitizeTvScreenId(screenId));
+    return parsed.toString();
+  }
+  function selectSceneSlides(slides, scene, now = /* @__PURE__ */ new Date(), tz = WARSAW_TIMEZONE) {
+    const nowMs = toNowMs(now);
+    const nightTag = scene.type === "night" ? scene.options?.slideTag?.trim().toLowerCase() || "night" : "";
+    const list = Array.isArray(slides) ? slides : [];
+    return list.filter((s) => {
+      if (!s || s.enabled === false || !s.imageDataUrl) return false;
+      if (!isSlideActiveAt(s, nowMs, tz)) return false;
+      if (!nightTag) return true;
+      const tags = Array.isArray(s.tags) ? s.tags.map((t) => String(t).trim().toLowerCase()) : [];
+      return tags.includes(nightTag);
+    });
+  }
+  function resolveScreenState(config, screenId, now = /* @__PURE__ */ new Date(), tz = WARSAW_TIMEZONE) {
+    const cleanId = sanitizeTvScreenId(screenId);
+    const nowMs = toNowMs(now);
+    const { day, prevDay, minute } = getWallClockInTz(nowMs, tz || WARSAW_TIMEZONE);
+    const rawScenes = Array.isArray(config?.scenes) ? config.scenes : [];
+    const validScenes = rawScenes.filter(
+      (sc) => Boolean(sc && typeof sc.id === "string" && TV_SCENE_TYPES.includes(sc.type))
+    );
+    const scenes = validScenes.length > 0 ? validScenes : defaultTvScenes();
+    const sceneById = new Map(scenes.map((sc) => [sc.id, sc]));
+    const screens = Array.isArray(config?.screens) ? config.screens : [];
+    const screenRec = screens.find((s) => s && s.id === cleanId);
+    let matchedRule = null;
+    let activeScene;
+    for (const rule of Array.isArray(screenRec?.schedule) ? screenRec.schedule : []) {
+      if (!rule || typeof rule !== "object") continue;
+      const candidate = sceneById.get(rule.sceneId);
+      if (!candidate) continue;
+      if (matchesDayTimeWindow(sanitizeDays(rule.days), rule.from, rule.to, day, prevDay, minute)) {
+        matchedRule = rule;
+        activeScene = candidate;
+        break;
+      }
+    }
+    if (!activeScene && screenRec?.sceneId) activeScene = sceneById.get(screenRec.sceneId);
+    if (!activeScene) activeScene = scenes[0];
+    const theme = sanitizeSeasonalTheme(screenRec?.seasonalTheme) ?? sanitizeSeasonalTheme(config?.seasonalTheme) ?? "none";
+    return {
+      screenId: cleanId,
+      scene: activeScene,
+      matchedRule,
+      slides: selectSceneSlides(config?.slides, activeScene, nowMs, tz),
+      seasonalTheme: theme
+    };
+  }
+
   // src/config.ts
   var KIOSK_VERSION = "0.1.0";
   var DEFAULT_SCREEN_ID = "default";
@@ -40,6 +367,17 @@
       return null;
     }
   }
+  function resolvePreviewAt(search) {
+    if (!search) return null;
+    try {
+      const raw = new URLSearchParams(search).get("at");
+      if (!raw) return null;
+      const ms = Date.parse(raw.trim());
+      return Number.isFinite(ms) ? new Date(ms) : null;
+    } catch {
+      return null;
+    }
+  }
   function nonEmptyUrl(value, fallback) {
     return typeof value === "string" && value.trim() ? value.trim() : fallback;
   }
@@ -50,6 +388,8 @@
     const raw = win.VADE_KIOSK_CONFIG ?? {};
     const siteCfg = win.VADE_CONFIG ?? {};
     const mode = raw.mode === "lan" ? "lan" : "site";
+    const locOrigin = mode === "site" && typeof location !== "undefined" && typeof location.origin === "string" && location.origin !== "null" ? location.origin : "";
+    const siteUrl = nonEmptyUrl(raw.siteUrl, nonEmptyUrl(siteCfg.site?.url, locOrigin));
     const statusUrl = nonEmptyUrl(raw.statusUrl, nonEmptyUrl(siteCfg.availability?.endpoint, "/api/status"));
     const configUrl = nonEmptyUrl(raw.configUrl, "/api/tv-config");
     const layoutUrl = nonEmptyUrl(raw.layoutUrl, "/api/map-layout");
@@ -64,6 +404,7 @@
     const heartbeatIntervalMs = positiveMs(raw.heartbeatIntervalMs, 6e4);
     return {
       mode,
+      siteUrl,
       statusUrl,
       configUrl,
       layoutUrl,
@@ -76,6 +417,212 @@
       pollIntervalMs,
       configPollIntervalMs,
       heartbeatIntervalMs
+    };
+  }
+
+  // src/effects/seasonalCanvas.ts
+  var MAX_PARTICLES = 54;
+  var FPS_THRESHOLD = 30;
+  var WARMUP_MS = 1500;
+  var LOW_FPS_WINDOWS_TO_STOP = 2;
+  function createSeasonalEffect(canvas) {
+    let theme = "none";
+    let rafId = null;
+    let running = false;
+    let disabledByFps = false;
+    let width = 0;
+    let height = 0;
+    let startMs = 0;
+    let lastFrameMs = 0;
+    let fpsWindowStart = 0;
+    let fpsFrames = 0;
+    let lowFpsWindows = 0;
+    let particles = [];
+    const ctx = canvas && typeof canvas.getContext === "function" ? (() => {
+      try {
+        return canvas.getContext("2d");
+      } catch {
+        return null;
+      }
+    })() : null;
+    const mq = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    const isReducedMotion = () => Boolean(mq?.matches);
+    const clearCanvas = () => {
+      if (canvas) canvas.hidden = true;
+      if (ctx && width > 0 && height > 0) {
+        ctx.clearRect(0, 0, width, height);
+      }
+    };
+    const syncSize = () => {
+      if (!canvas || typeof window === "undefined") return;
+      const w = Math.max(1, Number(window.innerWidth) || 1920);
+      const h = Math.max(1, Number(window.innerHeight) || 1080);
+      if (w !== width || h !== height) {
+        width = w;
+        height = h;
+        canvas.width = w;
+        canvas.height = h;
+      }
+    };
+    const seedParticles = (nextTheme) => {
+      particles = [];
+      if (nextTheme === "none") return;
+      syncSize();
+      const count = Math.min(MAX_PARTICLES, Math.max(24, Math.round(width * height / 48e3)));
+      for (let i = 0; i < count; i++) {
+        if (nextTheme === "snow") {
+          particles.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            r: 1.8 + Math.random() * 3.4,
+            vy: 28 + Math.random() * 44,
+            vx: -10 + Math.random() * 20,
+            phase: Math.random() * Math.PI * 2,
+            alpha: 0.35 + Math.random() * 0.5,
+            kind: "flake"
+          });
+        } else {
+          const isBat = i % 5 === 0;
+          particles.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            r: isBat ? 7 + Math.random() * 5 : 2 + Math.random() * 3,
+            vy: isBat ? -(14 + Math.random() * 18) : -(24 + Math.random() * 36),
+            vx: isBat ? i % 2 === 0 ? 28 : -28 : -8 + Math.random() * 16,
+            phase: Math.random() * Math.PI * 2,
+            alpha: isBat ? 0.45 : 0.4 + Math.random() * 0.45,
+            kind: isBat ? "bat" : "ember"
+          });
+        }
+      }
+    };
+    const drawBat = (c, p) => {
+      const flap = Math.sin(p.phase * 4) * 0.35;
+      c.save();
+      c.translate(p.x, p.y);
+      c.fillStyle = `rgba(18, 12, 28, ${p.alpha})`;
+      c.strokeStyle = `rgba(255, 138, 43, ${p.alpha * 0.7})`;
+      c.lineWidth = 1.2;
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.quadraticCurveTo(-p.r, -p.r * (0.7 + flap), -p.r * 1.9, p.r * 0.15);
+      c.quadraticCurveTo(-p.r * 0.8, p.r * 0.5, 0, p.r * 0.35);
+      c.quadraticCurveTo(p.r * 0.8, p.r * 0.5, p.r * 1.9, p.r * 0.15);
+      c.quadraticCurveTo(p.r, -p.r * (0.7 + flap), 0, 0);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.restore();
+    };
+    const stopLoop = () => {
+      running = false;
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      clearCanvas();
+    };
+    const tick = (now) => {
+      if (!running || !ctx || !canvas) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        lastFrameMs = now;
+        fpsWindowStart = now;
+        fpsFrames = 0;
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = Math.min(0.1, Math.max(1e-3, (now - lastFrameMs) / 1e3));
+      lastFrameMs = now;
+      if (now - startMs > WARMUP_MS) {
+        fpsFrames++;
+        const elapsed = now - fpsWindowStart;
+        if (elapsed >= 1e3) {
+          const fps = fpsFrames * 1e3 / elapsed;
+          fpsWindowStart = now;
+          fpsFrames = 0;
+          if (fps < FPS_THRESHOLD) {
+            lowFpsWindows++;
+            if (lowFpsWindows >= LOW_FPS_WINDOWS_TO_STOP) {
+              disabledByFps = true;
+              stopLoop();
+              return;
+            }
+          } else {
+            lowFpsWindows = 0;
+          }
+        }
+      } else {
+        fpsWindowStart = now;
+        fpsFrames = 0;
+      }
+      ctx.clearRect(0, 0, width, height);
+      for (const p of particles) {
+        p.phase += dt * 1.8;
+        p.x += (p.vx + Math.sin(p.phase) * 14) * dt;
+        p.y += p.vy * dt;
+        if (p.vy > 0 && p.y > height + 16) {
+          p.y = -12;
+          p.x = Math.random() * width;
+        } else if (p.vy < 0 && p.y < -20) {
+          p.y = height + 14;
+          p.x = Math.random() * width;
+        }
+        if (p.x < -24) p.x = width + 20;
+        if (p.x > width + 24) p.x = -20;
+        if (p.kind === "flake") {
+          ctx.fillStyle = `rgba(235, 245, 255, ${p.alpha})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.kind === "ember") {
+          ctx.fillStyle = `rgba(255, 136, 44, ${p.alpha})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          drawBat(ctx, p);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    const evaluateState = () => {
+      if (theme === "none" || isReducedMotion() || disabledByFps || !canvas || !ctx || typeof requestAnimationFrame !== "function") {
+        stopLoop();
+        return;
+      }
+      if (!running) {
+        canvas.hidden = false;
+        seedParticles(theme);
+        running = true;
+        const perfNow = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+        startMs = perfNow;
+        lastFrameMs = perfNow;
+        fpsWindowStart = perfNow;
+        fpsFrames = 0;
+        lowFpsWindows = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    const onMotionChange = () => evaluateState();
+    const onResize = () => syncSize();
+    if (mq && typeof mq.addEventListener === "function") mq.addEventListener("change", onMotionChange);
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("resize", onResize);
+    return {
+      setTheme(nextTheme) {
+        const normalized = nextTheme === "snow" || nextTheme === "halloween" ? nextTheme : "none";
+        if (normalized === theme && (running || normalized === "none" || isReducedMotion() || disabledByFps)) {
+          return;
+        }
+        theme = normalized;
+        disabledByFps = false;
+        stopLoop();
+        evaluateState();
+      },
+      destroy() {
+        stopLoop();
+        if (mq && typeof mq.removeEventListener === "function") mq.removeEventListener("change", onMotionChange);
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") window.removeEventListener("resize", onResize);
+      }
     };
   }
 
@@ -700,143 +1247,11 @@
     };
   }
 
-  // ../protocol/src/warsawTime.ts
-  var WARSAW_TIMEZONE = "Europe/Warsaw";
-  var CTRL_RE = /[\u0000-\u001f\u007f]/g;
-  var CLUB_TIME_ZONE = WARSAW_TIMEZONE;
-  var NAIVE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/;
-  var clubTzFormatter = null;
-  function clubTzOffsetMs(utcMs) {
-    if (!clubTzFormatter) {
-      clubTzFormatter = new Intl.DateTimeFormat("en-US", {
-        timeZone: CLUB_TIME_ZONE,
-        hourCycle: "h23",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit"
-      });
-    }
-    const p = {};
-    for (const part of clubTzFormatter.formatToParts(new Date(utcMs))) p[part.type] = part.value;
-    const wallMs = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
-    return wallMs - (utcMs - (utcMs % 1e3 + 1e3) % 1e3);
-  }
-  function parseNaiveClubDateTime(s) {
-    const m = NAIVE_DATE_TIME_RE.exec(s);
-    if (!m) return null;
-    const [y, mo, d, h = 0, mi = 0, sec = 0] = m.slice(1, 7).map((x) => x === void 0 ? 0 : Number(x));
-    const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
-    if (h > 23 || mi > 59 || sec > 59) return null;
-    const wall = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
-    const check = new Date(wall);
-    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
-    const first = wall - clubTzOffsetMs(wall);
-    return wall - clubTzOffsetMs(first);
-  }
-  function sanitizeTimestamp(v) {
-    if (v === null || v === void 0 || v === "") return null;
-    if (typeof v === "number") {
-      return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
-    }
-    if (typeof v === "string") {
-      const s = v.replace(CTRL_RE, "").trim().slice(0, 64);
-      if (!s) return null;
-      if (NAIVE_DATE_TIME_RE.test(s)) {
-        const local = parseNaiveClubDateTime(s);
-        return local === null ? null : new Date(local).toISOString();
-      }
-      const ms = Date.parse(s);
-      if (!Number.isNaN(ms)) return new Date(ms).toISOString();
-    }
-    return null;
-  }
-  function sanitizeTimestampIso(v) {
-    const ts = sanitizeTimestamp(v);
-    if (ts === null) return null;
-    return typeof ts === "number" ? new Date(ts).toISOString() : ts;
-  }
-
-  // src/slideWindow.ts
-  function isSlideInWindow(slide, nowMs) {
-    const start = sanitizeTimestampIso(slide.startAt);
-    const end = sanitizeTimestampIso(slide.endAt);
-    if (start !== null && nowMs < Date.parse(start)) return false;
-    if (end !== null && nowMs >= Date.parse(end)) return false;
-    return true;
-  }
-
-  // ../protocol/src/media.ts
-  var MEDIA_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-  var MEDIA_MAX_VIDEO_BYTES = 30 * 1024 * 1024;
-
-  // ../protocol/src/tv.ts
-  var TV_PUBLIC_MAX_BODY_BYTES = 4 * 1024 * 1024;
-  var INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-  var INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-  var WIFI_LABEL_RE = /wi-?fi|wlan|has[lł]o|пароль|password/i;
-  function isWifiQrText(v) {
-    return typeof v === "string" && /WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
-  }
-  function looksLikeWifiLabel(...texts) {
-    return texts.some((t) => typeof t === "string" && WIFI_LABEL_RE.test(t.replace(INVISIBLE_FORMAT_RE, "")));
-  }
-  var EDGE_INVISIBLE_OR_SPACE_RE = new RegExp(`^(?:${INVISIBLE_OR_SPACE_RE.source})+|(?:${INVISIBLE_OR_SPACE_RE.source})+$`, "g");
-  var TWITCH_HOSTS = /* @__PURE__ */ new Set(["twitch.tv", "www.twitch.tv", "m.twitch.tv", "player.twitch.tv"]);
-  var YOUTUBE_HOSTS = /* @__PURE__ */ new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtube-nocookie.com"]);
-  var TWITCH_CHANNEL_RE = /^[a-zA-Z0-9_]{1,32}$/;
-  var YOUTUBE_VIDEO_RE = /^[a-zA-Z0-9_-]{11}$/;
-  function resolveStreamEmbedUrl(rawUrl, parentHost = "localhost", muted = true) {
-    if (typeof rawUrl !== "string") return null;
-    const cleaned = rawUrl.replace(INVISIBLE_FORMAT_RE, "").trim();
-    if (!cleaned || cleaned.length > 300) return null;
-    let parsed;
-    try {
-      parsed = new URL(cleaned);
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
-    const host = parsed.hostname.toLowerCase();
-    if (TWITCH_HOSTS.has(host)) {
-      let channel = "";
-      if (host === "player.twitch.tv") {
-        channel = (parsed.searchParams.get("channel") ?? "").trim();
-      } else {
-        const segs = parsed.pathname.split("/").filter(Boolean);
-        if (segs.length === 1) channel = segs[0] ?? "";
-      }
-      if (!TWITCH_CHANNEL_RE.test(channel)) return null;
-      const safeParent = /^[a-zA-Z0-9.-]{1,128}$/.test(parentHost) ? parentHost : "localhost";
-      const embedUrl = `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(safeParent)}&muted=${muted ? "true" : "false"}&autoplay=true`;
-      return { provider: "twitch", embedUrl, label: `twitch.tv/${channel}` };
-    }
-    if (YOUTUBE_HOSTS.has(host)) {
-      let videoId = "";
-      if (host === "youtu.be") {
-        videoId = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
-      } else {
-        const segs = parsed.pathname.split("/").filter(Boolean);
-        if (parsed.pathname === "/watch") {
-          videoId = parsed.searchParams.get("v") ?? "";
-        } else if ((segs[0] === "embed" || segs[0] === "live") && segs[1]) {
-          videoId = segs[1];
-        }
-      }
-      if (!YOUTUBE_VIDEO_RE.test(videoId)) return null;
-      const embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=${muted ? "1" : "0"}&rel=0&modestbranding=1`;
-      return { provider: "youtube", embedUrl, label: `youtube.com/watch?v=${videoId}` };
-    }
-    return null;
-  }
-
   // src/scenes/mediaHelpers.ts
   var SAFE_RASTER_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
   var SAFE_LAN_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
   var SAFE_RASTER_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
-  var SAFE_LAN_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png|svg)$/i;
+  var SAFE_LAN_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png|svg|mp4|webm)$/i;
   var SAFE_MEDIA_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png|mp4|webm)$/i;
   var SAFE_MEDIA_IMG_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png)$/i;
   var SAFE_BG_LOCAL_ASSET_RE = /^(?:\/tv-assets\/[a-f0-9]{16}|\/media\/[a-f0-9]{16,64}|(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+)\.(?:webp|jpg|jpeg|png)$/i;
@@ -866,29 +1281,31 @@
     if (mode === "lan") return scope !== "public";
     return scope !== "lan" && !isWifiQrText(c.qrText) && !isWifiQrText(c.label) && !isWifiQrText(c.sublabel);
   }
-  function resolveQrSrc(card, kioskCfg, qrApi) {
+  function resolveQrSrc(card, kioskCfg, screenId, qrApi) {
     if (card.qrSource === "upload") {
       return safeImgSrc(card.qrImageDataUrl, kioskCfg);
     }
     if (card.qrText) {
+      const rawText = String(card.qrText);
+      const targetText = isWifiQrText(rawText) ? rawText : appendTvQrUtm(rawText, screenId, kioskCfg.siteUrl);
       if (qrApi && typeof qrApi.toDataUrl === "function") {
         try {
-          return qrApi.toDataUrl(String(card.qrText));
+          return qrApi.toDataUrl(targetText);
         } catch {
           return "";
         }
       }
       if (kioskCfg.mode === "lan") {
-        return `${kioskCfg.qrUrl}?text=${encodeURIComponent(String(card.qrText))}`;
+        return `${kioskCfg.qrUrl}?text=${encodeURIComponent(targetText)}`;
       }
     }
     return "";
   }
-  function filterActiveSlides(rawSlides, kioskCfg, filterTag, nowMs = Date.now()) {
+  function filterActiveSlides(rawSlides, kioskCfg, filterTag, nowMs = Date.now(), tz = "Europe/Warsaw") {
     const tag = filterTag ? filterTag.trim().toLowerCase() : "";
     return (Array.isArray(rawSlides) ? rawSlides : []).filter((s) => {
       if (!s || s.enabled === false || !safeImgSrc(s.imageDataUrl, kioskCfg)) return false;
-      if (!isSlideInWindow(s, nowMs)) return false;
+      if (!isSlideActiveAt(s, nowMs, tz)) return false;
       if (!tag) return true;
       const tags = Array.isArray(s.tags) ? s.tags.map((t) => String(t).trim().toLowerCase()) : [];
       return tags.includes(tag);
@@ -902,7 +1319,7 @@
     return JSON.stringify({
       extra,
       slides: slides.map(
-        (s) => `${s.id}:${s.enabled}:${s.mode}:${s.title}:${s.subtitle}:${s.durationSec}:${(s.tags || []).join(",")}:${refSig(s.imageDataUrl)}:${s.startAt ?? ""}:${s.endAt ?? ""}`
+        (s) => `${s.id}:${s.enabled}:${s.mode}:${s.title}:${s.subtitle}:${s.durationSec}:${s.focusX ?? 50}:${s.focusY ?? 50}:${s.zoom ?? 1}:${(s.tags || []).join(",")}:${refSig(s.imageDataUrl)}:${s.startAt ?? ""}:${s.endAt ?? ""}:${(s.days || []).join(",")}:${s.timeFrom ?? ""}:${s.timeTo ?? ""}`
       )
     });
   }
@@ -1029,6 +1446,23 @@
         const byNum = state.status ? state.mapRenderer.indexPcs(state.status.pcs) : /* @__PURE__ */ new Map();
         const updatedDate = state.status ? parseUpdatedDate(state.status.updated) : null;
         const updatedText = updatedDate ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updatedDate) }) : state.i18n.ui("availability.tv.loading");
+        let kpiHtml = "";
+        if (state.scene.options?.largeCounters) {
+          let freeCount = 0;
+          let busyCount = 0;
+          if (hasPcs && state.status) {
+            for (const pc of state.status.pcs) {
+              const st = state.mapRenderer.normState(pc.state);
+              if (st === "free") freeCount++;
+              else if (st === "busy") busyCount++;
+            }
+          }
+          kpiHtml = `
+          <div class="tv-kpi-row">
+            <span class="tv-kpi tv-kpi--free"><b>${hasPcs ? esc(freeCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.free"))}</small></span>
+            <span class="tv-kpi tv-kpi--busy"><b>${hasPcs ? esc(busyCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.busy"))}</small></span>
+          </div>`;
+        }
         const zoneCardsHtml = groups.map((g) => {
           const val = hasPcs ? `${esc(g.free)}` : "\u2014";
           const tot = `/ ${esc(g.total)}`;
@@ -1062,7 +1496,7 @@
                 <h1 class="tv-brand__title">${esc(state.i18n.ui("availability.tv.title"))}</h1>
               </div>
             </div>
-            <div class="tv-maponly-cards">${zoneCardsHtml}</div>
+            <div class="tv-maponly-cards">${kpiHtml}${zoneCardsHtml}</div>
             <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
           </header>
           <main class="tv-stage tv-stage--full" aria-live="polite">${svgHtml}</main>
@@ -1079,47 +1513,169 @@
     };
   }
 
-  // src/scenes/mapPromo.ts
-  function createCarouselController(containerSelector, slides, defaultSec, timerRef) {
-    const showSlideAt = (idx) => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
+  // src/scenes/carousel.ts
+  var VIDEO_EXT_RE = /\.(?:mp4|webm)$/i;
+  function isVideoSrc(src) {
+    return VIDEO_EXT_RE.test(src);
+  }
+  function buildSlidesHtml(slides, kioskCfg, opts = {}) {
+    const singleLoop = opts.singleLoopVideo !== false && slides.length <= 1;
+    const includeScrim = opts.includeScrimText !== false;
+    const titleCls = opts.largeText ? "tv-slide__title tv-slide__title--lg" : "tv-slide__title";
+    const subCls = opts.largeText ? "tv-slide__sub tv-slide__sub--lg" : "tv-slide__sub";
+    return slides.map((s, i) => {
+      const imgSrc = safeImgSrc(s.imageDataUrl, kioskCfg);
+      const isVideo = isVideoSrc(imgSrc);
+      const withText = includeScrim && s.mode === "with_text" && (s.title || s.subtitle);
+      const videoAttrs = singleLoop ? 'autoplay loop muted playsinline preload="auto"' : 'muted playsinline preload="auto"';
+      return `
+        <div class="tv-slide${i === 0 ? " is-active" : ""}">
+          ${isVideo ? `<video class="tv-slide__img" src="${esc(imgSrc)}" ${videoAttrs}></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`}
+          ${withText ? `<div class="tv-slide__scrim">
+                  ${s.title ? `<h2 class="${titleCls}">${esc(s.title)}</h2>` : ""}
+                  ${s.subtitle ? `<p class="${subCls}">${esc(s.subtitle)}</p>` : ""}
+                </div>` : ""}
+        </div>`;
+    }).join("");
+  }
+  function applySlideCrop(container, slides) {
+    if (!container || typeof container.querySelectorAll !== "function") return;
+    const mediaNodes = container.querySelectorAll(".tv-slide__img");
+    if (!mediaNodes || !mediaNodes.length) return;
+    for (let i = 0; i < mediaNodes.length && i < slides.length; i++) {
+      const mediaEl = mediaNodes[i];
+      const s = slides[i];
+      if (!mediaEl || !mediaEl.style || !s) continue;
+      const fx = typeof s.focusX === "number" && Number.isFinite(s.focusX) ? Math.min(100, Math.max(0, s.focusX)) : 50;
+      const fy = typeof s.focusY === "number" && Number.isFinite(s.focusY) ? Math.min(100, Math.max(0, s.focusY)) : 50;
+      const zoom = typeof s.zoom === "number" && Number.isFinite(s.zoom) ? Math.min(2, Math.max(1, s.zoom)) : 1;
+      mediaEl.style.objectPosition = `${fx}% ${fy}%`;
+      mediaEl.style.transformOrigin = `${fx}% ${fy}%`;
+      mediaEl.style.transform = zoom > 1 ? `scale(${zoom})` : "";
+    }
+  }
+  function createSlideCarousel(getContainer) {
+    let timer = null;
+    let cleanupVideo = null;
+    let activeSlides = [];
+    let defaultDuration = 8;
+    const stop = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
-      const bannersEl = containerSelector();
-      if (!bannersEl || !slides.length) return;
-      const activeIdx = (idx % slides.length + slides.length) % slides.length;
-      bannersEl.querySelectorAll(".tv-slide").forEach((el, i) => el.classList.toggle("is-active", i === activeIdx));
-      bannersEl.querySelectorAll(".tv-slide__dot").forEach((el, i) => el.classList.toggle("is-active", i === activeIdx));
-      const current = slides[activeIdx];
-      const sec = Math.min(30, Math.max(5, Number(current?.durationSec) || defaultSec));
-      const bar = bannersEl.querySelector(".tv-slide__bar");
-      if (bar) {
-        bar.style.transition = "none";
-        bar.style.width = "0%";
-        void bar.offsetWidth;
-        if (slides.length > 1) {
-          bar.style.transition = `width ${sec}s linear`;
-          bar.style.width = "100%";
-        } else {
-          bar.style.width = "100%";
+      if (cleanupVideo) {
+        cleanupVideo();
+        cleanupVideo = null;
+      }
+    };
+    const setBarProgress = (container, durationSec, animate) => {
+      const bar = container.querySelector?.(".tv-slide__bar");
+      if (!bar || !bar.style) return;
+      bar.style.transition = "none";
+      bar.style.width = "0%";
+      void bar.offsetWidth;
+      if (animate && durationSec > 0) {
+        bar.style.transition = `width ${durationSec}s linear`;
+        bar.style.width = "100%";
+      } else {
+        bar.style.width = "100%";
+      }
+    };
+    const showAt = (idx) => {
+      stop();
+      const container = getContainer();
+      if (!container || !activeSlides.length) return;
+      const activeIdx = (idx % activeSlides.length + activeSlides.length) % activeSlides.length;
+      container.querySelectorAll?.(".tv-slide").forEach((el, i) => el.classList?.toggle("is-active", i === activeIdx));
+      container.querySelectorAll?.(".tv-slide__dot").forEach((el, i) => el.classList?.toggle("is-active", i === activeIdx));
+      const slideNodes = container.querySelectorAll?.(".tv-slide") ?? [];
+      for (let i = 0; i < slideNodes.length; i++) {
+        if (i === activeIdx) continue;
+        const otherVid = slideNodes[i]?.querySelector?.("video");
+        if (otherVid && typeof otherVid.pause === "function") {
+          try {
+            otherVid.pause();
+          } catch {
+          }
         }
       }
-      if (slides.length > 1) {
-        timerRef.current = setTimeout(() => showSlideAt(activeIdx + 1), sec * 1e3);
+      const activeSlideEl = slideNodes[activeIdx];
+      const videoEl = activeSlideEl?.querySelector?.("video");
+      const current = activeSlides[activeIdx];
+      const fallbackSec = Math.min(30, Math.max(5, Number(current?.durationSec) || defaultDuration));
+      if (videoEl) {
+        try {
+          videoEl.loop = activeSlides.length <= 1;
+          videoEl.muted = true;
+          if (Number.isFinite(videoEl.currentTime)) videoEl.currentTime = 0;
+        } catch {
+        }
+        if (activeSlides.length > 1) {
+          let finished = false;
+          const advanceOnce = () => {
+            if (finished) return;
+            finished = true;
+            showAt(activeIdx + 1);
+          };
+          const applyVideoBar = () => {
+            const d = Number(videoEl.duration);
+            if (Number.isFinite(d) && d > 0) {
+              setBarProgress(container, d, true);
+              if (timer !== null) clearTimeout(timer);
+              timer = setTimeout(advanceOnce, Math.ceil(d * 1e3) + 1e3);
+            } else {
+              setBarProgress(container, fallbackSec, true);
+            }
+          };
+          const onEnded = () => advanceOnce();
+          const onError = () => advanceOnce();
+          const onMeta = () => applyVideoBar();
+          videoEl.addEventListener?.("ended", onEnded);
+          videoEl.addEventListener?.("error", onError);
+          videoEl.addEventListener?.("loadedmetadata", onMeta);
+          cleanupVideo = () => {
+            videoEl.removeEventListener?.("ended", onEnded);
+            videoEl.removeEventListener?.("error", onError);
+            videoEl.removeEventListener?.("loadedmetadata", onMeta);
+          };
+          applyVideoBar();
+          if (timer === null) {
+            timer = setTimeout(advanceOnce, 12e4);
+          }
+        } else {
+          setBarProgress(container, fallbackSec, false);
+        }
+        if (typeof videoEl.play === "function") {
+          try {
+            const p = videoEl.play();
+            if (p && typeof p.catch === "function") {
+              void p.catch(() => void 0);
+            }
+          } catch {
+          }
+        }
+        return;
+      }
+      setBarProgress(container, fallbackSec, activeSlides.length > 1);
+      if (activeSlides.length > 1) {
+        timer = setTimeout(() => showAt(activeIdx + 1), fallbackSec * 1e3);
       }
     };
-    return showSlideAt;
+    return {
+      start(slides, defaultSec) {
+        activeSlides = slides;
+        defaultDuration = defaultSec;
+        showAt(0);
+      },
+      stop
+    };
   }
+
+  // src/scenes/mapPromo.ts
   function createMapPromoScene() {
     let lastRightSig = "";
-    const slideTimer = { current: null };
-    const stopTimer = () => {
-      if (slideTimer.current !== null) {
-        clearTimeout(slideTimer.current);
-        slideTimer.current = null;
-      }
-    };
+    const carousel = createSlideCarousel(() => document.getElementById("tvBanners"));
     return {
       type: "map_promo",
       render(state) {
@@ -1153,11 +1709,30 @@
         if (zonesEl) {
           const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
           const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
-          zonesEl.innerHTML = groups.map((g) => {
+          const zonePillsHtml = groups.map((g) => {
             const countText = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
             const availCls = hasPcs && g.free > 0 ? " is-avail" : "";
             return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${availCls}"><b>${esc(g.label)}:</b> <span>${countText}</span></span>`;
           }).join("");
+          if (state.scene.options?.largeCounters) {
+            let freeCount = 0;
+            let busyCount = 0;
+            if (hasPcs && state.status) {
+              for (const pc of state.status.pcs) {
+                const st = state.mapRenderer.normState(pc.state);
+                if (st === "free") freeCount++;
+                else if (st === "busy") busyCount++;
+              }
+            }
+            const kpiHtml = `
+            <div class="tv-kpi-row">
+              <span class="tv-kpi tv-kpi--free"><b>${hasPcs ? esc(freeCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.free"))}</small></span>
+              <span class="tv-kpi tv-kpi--busy"><b>${hasPcs ? esc(busyCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.busy"))}</small></span>
+            </div>`;
+            zonesEl.innerHTML = `${kpiHtml}${zonePillsHtml}`;
+          } else {
+            zonesEl.innerHTML = zonePillsHtml;
+          }
         }
         if (mapEl && state.mapReady) {
           const byNum = state.status ? state.mapRenderer.indexPcs(state.status.pcs) : /* @__PURE__ */ new Map();
@@ -1172,11 +1747,11 @@
           updatedEl.textContent = updatedDate ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updatedDate) }) : state.i18n.ui("availability.tv.loading");
         }
         if (!rootEl || !rightEl || !bannersEl || !qrRowEl) return;
-        const slides = filterActiveSlides(state.cfg.slides, state.kioskCfg);
+        const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, void 0, state.now.getTime(), state.timeZone);
         const cardsWithQr = [];
         for (const c of Array.isArray(state.cfg.qrCards) ? state.cfg.qrCards : []) {
           if (!isCardForScreen(c, state.kioskCfg.mode)) continue;
-          const qrSrc = resolveQrSrc(c, state.kioskCfg, state.qrApi);
+          const qrSrc = resolveQrSrc(c, state.kioskCfg, state.screenId, state.qrApi);
           if (!qrSrc) continue;
           cardsWithQr.push({ card: c, qrSrc });
           if (cardsWithQr.length >= 4) break;
@@ -1188,10 +1763,10 @@
         const cardsSig = cardsWithQr.map(
           ({ card: c }) => `${c.id}:${c.enabled}:${c.scope || "both"}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${c.accentColor || ""}:${refSig(c.qrImageDataUrl)}:${refSig(c.bgImageDataUrl)}`
         ).join("|");
-        const sig = `${state.scene.id}:${state.cfg.lang}:${state.cfg.defaultSlideDurationSec}:${slideSignature(slides, cardsSig)}`;
+        const sig = `${state.scene.id}:${state.screenId}:${state.kioskCfg.siteUrl}:${state.cfg.lang}:${state.cfg.defaultSlideDurationSec}:${Boolean(state.scene.options?.largeCounters)}:${slideSignature(slides, cardsSig)}`;
         if (sig === lastRightSig) return;
         lastRightSig = sig;
-        stopTimer();
+        carousel.stop();
         if (!slides.length && !cardsWithQr.length) {
           rightEl.hidden = true;
           rootEl.classList.add("tv--map-only");
@@ -1202,24 +1777,12 @@
         rootEl.classList.remove("tv--map-only");
         rightEl.hidden = false;
         if (slides.length) {
-          const slidesHtml = slides.map((s, i) => {
-            const imgSrc = safeImgSrc(s.imageDataUrl, state.kioskCfg);
-            const isVideoSlide = /\.(?:mp4|webm)$/i.test(imgSrc);
-            const withText = s.mode === "with_text" && (s.title || s.subtitle);
-            return `
-              <div class="tv-slide${i === 0 ? " is-active" : ""}">
-                ${isVideoSlide ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`}
-                ${withText ? `<div class="tv-slide__scrim">
-                        ${s.title ? `<h2 class="tv-slide__title">${esc(s.title)}</h2>` : ""}
-                        ${s.subtitle ? `<p class="tv-slide__sub">${esc(s.subtitle)}</p>` : ""}
-                      </div>` : ""}
-              </div>`;
-          }).join("");
+          const slidesHtml = buildSlidesHtml(slides, state.kioskCfg);
           const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
           bannersEl.innerHTML = `${slidesHtml}${dotsHtml}<div class="tv-slide__bar-track"><div class="tv-slide__bar"></div></div>`;
+          applySlideCrop(bannersEl, slides);
           const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
-          const showSlide = createCarouselController(() => document.getElementById("tvBanners"), slides, defaultSec, slideTimer);
-          showSlide(0);
+          carousel.start(slides, defaultSec);
         } else {
           bannersEl.innerHTML = `
           <div class="tv-promo-fallback">
@@ -1266,7 +1829,7 @@
         }
       },
       destroy() {
-        stopTimer();
+        carousel.stop();
         lastRightSig = "";
       }
     };
@@ -1275,27 +1838,7 @@
   // src/scenes/night.ts
   function createNightScene() {
     let lastSlidesSig = "";
-    let timer = null;
-    let nightSlides = [];
-    let currentIdx = 0;
-    const stopTimer = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-    const showAt = (idx, defaultSec) => {
-      stopTimer();
-      const stage = document.getElementById("tvSceneStage");
-      if (!stage || !nightSlides.length) return;
-      currentIdx = (idx % nightSlides.length + nightSlides.length) % nightSlides.length;
-      stage.querySelectorAll(".tv-slide").forEach((el, i) => el.classList.toggle("is-active", i === currentIdx));
-      const current = nightSlides[currentIdx];
-      const sec = Math.min(30, Math.max(5, Number(current?.durationSec) || defaultSec));
-      if (nightSlides.length > 1) {
-        timer = setTimeout(() => showAt(currentIdx + 1, defaultSec), sec * 1e3);
-      }
-    };
+    const carousel = createSlideCarousel(() => document.getElementById("tvSceneStage"));
     return {
       type: "night",
       render(state) {
@@ -1304,7 +1847,7 @@
         const tag = state.scene.options?.slideTag?.trim() || "night";
         const rawDim = Number(state.scene.options?.dimOpacity);
         const dimOpacity = Number.isFinite(rawDim) ? Math.min(0.9, Math.max(0, rawDim)) : 0.58;
-        const slides = filterActiveSlides(state.cfg.slides, state.kioskCfg, tag);
+        const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, tag, state.now.getTime(), state.timeZone);
         const sig = `${state.scene.id}:${tag}:${state.cfg.defaultSlideDurationSec}:${slideSignature(slides)}`;
         const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
         const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
@@ -1322,16 +1865,8 @@
           return;
         }
         lastSlidesSig = sig;
-        stopTimer();
-        nightSlides = slides;
-        const slidesHtml = slides.map((s, i) => {
-          const imgSrc = safeImgSrc(s.imageDataUrl, state.kioskCfg);
-          const isVideo = /\.(?:mp4|webm)$/i.test(imgSrc);
-          return `
-            <div class="tv-slide${i === 0 ? " is-active" : ""}">
-              ${isVideo ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "Night")}">`}
-            </div>`;
-        }).join("");
+        carousel.stop();
+        const slidesHtml = slides.length ? buildSlidesHtml(slides, state.kioskCfg, { includeScrimText: false }) : "";
         const site = state.siteCfg.site ?? {};
         stage.innerHTML = `
         <div class="tv-scene tv-scene--night">
@@ -1345,17 +1880,17 @@
             </div>
           </div>
         </div>`;
+        applySlideCrop(stage, slides);
         const sceneEl = stage.querySelector(".tv-scene--night");
         if (sceneEl) sceneEl.style.setProperty("--night-dim", String(dimOpacity));
         if (slides.length) {
           const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
-          showAt(0, defaultSec);
+          carousel.start(slides, defaultSec);
         }
       },
       destroy() {
-        stopTimer();
+        carousel.stop();
         lastSlidesSig = "";
-        nightSlides = [];
         const stage = document.getElementById("tvSceneStage");
         if (stage) stage.innerHTML = "";
       }
@@ -1472,40 +2007,7 @@
   // src/scenes/promoFull.ts
   function createPromoFullScene() {
     let lastSig = "";
-    let timer = null;
-    let activeSlides = [];
-    let currentIdx = 0;
-    const stopTimer = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-    const showAt = (idx, defaultSec) => {
-      stopTimer();
-      const stage = document.getElementById("tvSceneStage");
-      if (!stage || !activeSlides.length) return;
-      currentIdx = (idx % activeSlides.length + activeSlides.length) % activeSlides.length;
-      stage.querySelectorAll(".tv-slide").forEach((el, i) => el.classList.toggle("is-active", i === currentIdx));
-      stage.querySelectorAll(".tv-slide__dot").forEach((el, i) => el.classList.toggle("is-active", i === currentIdx));
-      const current = activeSlides[currentIdx];
-      const sec = Math.min(30, Math.max(5, Number(current?.durationSec) || defaultSec));
-      const bar = stage.querySelector(".tv-slide__bar");
-      if (bar) {
-        bar.style.transition = "none";
-        bar.style.width = "0%";
-        void bar.offsetWidth;
-        if (activeSlides.length > 1) {
-          bar.style.transition = `width ${sec}s linear`;
-          bar.style.width = "100%";
-        } else {
-          bar.style.width = "100%";
-        }
-      }
-      if (activeSlides.length > 1) {
-        timer = setTimeout(() => showAt(currentIdx + 1, defaultSec), sec * 1e3);
-      }
-    };
+    const carousel = createSlideCarousel(() => document.getElementById("tvSceneStage"));
     return {
       type: "promo_full",
       render(state) {
@@ -1513,34 +2015,21 @@
         if (!stage) return;
         const showClock = state.scene.options?.showClock !== false;
         const clockEl = stage.querySelector(".tv-promofull__clock");
-        const slides = filterActiveSlides(state.cfg.slides, state.kioskCfg);
+        const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, void 0, state.now.getTime(), state.timeZone);
         const sig = `${state.scene.id}:${showClock}:${state.cfg.defaultSlideDurationSec}:${state.cfg.lang}:${slideSignature(slides)}`;
         if (sig === lastSig) {
           if (clockEl && showClock) clockEl.textContent = state.i18n.formatClubTime(state.now);
           return;
         }
         lastSig = sig;
-        stopTimer();
-        activeSlides = slides;
+        carousel.stop();
         const site = state.siteCfg.site ?? {};
         const cornerHud = showClock ? `<div class="tv-promofull__hud">
              <span class="tv-promofull__brand">${esc(site.name || "VADE")}</span>
              <span class="tv-promofull__clock">${esc(state.i18n.formatClubTime(state.now))}</span>
            </div>` : "";
         if (slides.length) {
-          const slidesHtml = slides.map((s, i) => {
-            const imgSrc = safeImgSrc(s.imageDataUrl, state.kioskCfg);
-            const isVideo = /\.(?:mp4|webm)$/i.test(imgSrc);
-            const withText = s.mode === "with_text" && (s.title || s.subtitle);
-            return `
-              <div class="tv-slide${i === 0 ? " is-active" : ""}">
-                ${isVideo ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`}
-                ${withText ? `<div class="tv-slide__scrim">
-                        ${s.title ? `<h2 class="tv-slide__title tv-slide__title--lg">${esc(s.title)}</h2>` : ""}
-                        ${s.subtitle ? `<p class="tv-slide__sub tv-slide__sub--lg">${esc(s.subtitle)}</p>` : ""}
-                      </div>` : ""}
-              </div>`;
-          }).join("");
+          const slidesHtml = buildSlidesHtml(slides, state.kioskCfg, { largeText: true });
           const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
           stage.innerHTML = `
           <div class="tv-scene tv-scene--promo-full">
@@ -1551,8 +2040,9 @@
               ${cornerHud}
             </div>
           </div>`;
+          applySlideCrop(stage, slides);
           const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
-          showAt(0, defaultSec);
+          carousel.start(slides, defaultSec);
         } else {
           stage.innerHTML = `
           <div class="tv-scene tv-scene--promo-full">
@@ -1568,9 +2058,8 @@
         }
       },
       destroy() {
-        stopTimer();
+        carousel.stop();
         lastSig = "";
-        activeSlides = [];
         const stage = document.getElementById("tvSceneStage");
         if (stage) stage.innerHTML = "";
       }
@@ -1702,6 +2191,39 @@
     return scenes[0];
   }
 
+  // src/ticker.ts
+  var lastTickerSig = "";
+  function pickTickerText(ticker, lang) {
+    if (!ticker || !ticker.enabled || !ticker.text) return "";
+    const norm = lang === "uk" ? "ua" : lang;
+    const candidate = norm === "pl" ? ticker.text.pl : norm === "ua" ? ticker.text.ua : norm === "en" ? ticker.text.en : void 0;
+    const text = (candidate || ticker.text.pl || ticker.text.ua || ticker.text.en || "").trim();
+    return text;
+  }
+  function renderTicker(el, ticker, lang) {
+    const body = typeof document !== "undefined" ? document.body : null;
+    if (!el) return;
+    const text = pickTickerText(ticker, lang);
+    if (!text) {
+      lastTickerSig = "";
+      el.hidden = true;
+      el.innerHTML = "";
+      body?.classList?.remove("has-ticker");
+      return;
+    }
+    const speed = Math.min(200, Math.max(20, Number(ticker?.speed) || 70));
+    const sig = `${speed}:${text}`;
+    el.hidden = false;
+    body?.classList?.add("has-ticker");
+    if (sig === lastTickerSig) return;
+    lastTickerSig = sig;
+    const durationSec = Math.max(10, Math.min(90, Math.round((text.length * 14 + 900) / speed)));
+    el.style?.setProperty("--ticker-duration", `${durationSec}s`);
+    const chunk = `<span class="tv-ticker__item">${esc(text)}</span>`;
+    const groupHtml = `${chunk}${chunk}${chunk}`;
+    el.innerHTML = `<div class="tv-ticker__track"><div class="tv-ticker__group">${groupHtml}</div><div class="tv-ticker__group" aria-hidden="true">${groupHtml}</div></div>`;
+  }
+
   // src/tv.ts
   (() => {
     "use strict";
@@ -1713,6 +2235,8 @@
     const screenId = resolveScreenId(location.search);
     const heartbeatScreenId = explicitScreenId(location.search);
     const previewSceneId = resolvePreviewSceneId(location.search);
+    const previewAt = resolvePreviewAt(location.search);
+    const clubTimeZone = typeof siteCfg.site?.timeZone === "string" && siteCfg.site.timeZone || "Europe/Warsaw";
     const i18n = createI18n(siteCfg, location.search);
     const mapRenderer = createMapRenderer(kioskCfg.layoutUrl, win.VADE_CLUB_MAP);
     const sceneModules = createSceneModules();
@@ -1723,6 +2247,9 @@
     if (theme.accent2) rootStyle.setProperty("--accent-2", theme.accent2);
     const rootEl = document.getElementById("tvRoot");
     const stageEl = document.getElementById("tvSceneStage");
+    const tickerEl = document.getElementById("tvTicker");
+    const seasonalCanvasEl = document.getElementById("tvSeasonalCanvas");
+    const seasonalEffect = createSeasonalEffect(seasonalCanvasEl);
     const reconnectEl = document.getElementById("tvReconnect");
     const reconnectTextEl = document.getElementById("tvReconnectText");
     const identifyEl = document.getElementById("tvIdentify");
@@ -1793,8 +2320,20 @@
       el.classList.add("tv-scene-enter");
     }
     function renderCurrentScene() {
-      const scene = resolveActiveScene(lastTvConfig, screenId, previewSceneId);
-      const mod = sceneModules[scene.type] || sceneModules.map_promo;
+      const nowDate = previewAt ?? /* @__PURE__ */ new Date();
+      const resolved = resolveScreenState(lastTvConfig, screenId, nowDate, clubTimeZone);
+      let activeScene = resolved.scene;
+      let activeSlides = resolved.slides;
+      if (previewSceneId) {
+        activeScene = resolveActiveScene(lastTvConfig, screenId, previewSceneId);
+        activeSlides = selectSceneSlides(
+          lastTvConfig.slides,
+          { type: activeScene.type, options: activeScene.options },
+          nowDate,
+          clubTimeZone
+        );
+      }
+      const mod = sceneModules[activeScene.type] || sceneModules.map_promo;
       if (activeSceneType !== mod.type) {
         if (activeSceneType) {
           sceneModules[activeSceneType]?.destroy?.();
@@ -1805,13 +2344,17 @@
         if (stageEl) stageEl.hidden = isDefaultLayout;
         triggerEnterTransition(isDefaultLayout ? rootEl : stageEl);
       }
+      seasonalEffect.setTheme(resolved.seasonalTheme);
+      renderTicker(tickerEl, lastTvConfig.ticker, i18n.getLang());
       mod.render({
-        scene,
+        scene: activeScene,
         screenId,
         cfg: lastTvConfig,
+        activeSlides,
         status: lastData,
         siteContent: lastSiteContent,
-        now: /* @__PURE__ */ new Date(),
+        now: nowDate,
+        timeZone: clubTimeZone,
         kioskCfg,
         siteCfg,
         i18n,
