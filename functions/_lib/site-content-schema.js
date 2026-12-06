@@ -12,28 +12,38 @@ function isSafeMediaUrl(v) {
 // packages/protocol/src/warsawTime.ts
 var WARSAW_TIMEZONE = "Europe/Warsaw";
 var CTRL_RE = /[\u0000-\u001f\u007f]/g;
-function zonedWallTimeToMs(y, m, d, hh, mm, ss, timeZone = WARSAW_TIMEZONE) {
-  const utcGuess = Date.UTC(y, m - 1, d, hh, mm, ss);
-  try {
-    const fmtParts = (ms) => {
-      const parts = new Intl.DateTimeFormat("en-GB", {
-        timeZone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hourCycle: "h23"
-      }).formatToParts(new Date(ms));
-      const get = (type) => Number(parts.find((p) => p.type === type)?.value);
-      return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
-    };
-    const candidate = utcGuess - (fmtParts(utcGuess) - utcGuess);
-    return utcGuess - (fmtParts(candidate) - candidate);
-  } catch {
-    return utcGuess;
+var CLUB_TIME_ZONE = WARSAW_TIMEZONE;
+var NAIVE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/;
+var clubTzFormatter = null;
+function clubTzOffsetMs(utcMs) {
+  if (!clubTzFormatter) {
+    clubTzFormatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: CLUB_TIME_ZONE,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
   }
+  const p = {};
+  for (const part of clubTzFormatter.formatToParts(new Date(utcMs))) p[part.type] = part.value;
+  const wallMs = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
+  return wallMs - (utcMs - (utcMs % 1e3 + 1e3) % 1e3);
+}
+function parseNaiveClubDateTime(s) {
+  const m = NAIVE_DATE_TIME_RE.exec(s);
+  if (!m) return null;
+  const [y, mo, d, h = 0, mi = 0, sec = 0] = m.slice(1, 7).map((x) => x === void 0 ? 0 : Number(x));
+  const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+  if (h > 23 || mi > 59 || sec > 59) return null;
+  const wall = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
+  const check = new Date(wall);
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
+  const first = wall - clubTzOffsetMs(wall);
+  return wall - clubTzOffsetMs(first);
 }
 function sanitizeTimestamp(v) {
   if (v === null || v === void 0 || v === "") return null;
@@ -43,24 +53,9 @@ function sanitizeTimestamp(v) {
   if (typeof v === "string") {
     const s = v.replace(CTRL_RE, "").trim().slice(0, 64);
     if (!s) return null;
-    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
-      const ms2 = Date.parse(s);
-      return Number.isNaN(ms2) ? null : new Date(ms2).toISOString();
-    }
-    const naive = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/);
-    if (naive) {
-      const y = Number(naive[1]);
-      const m = Number(naive[2]);
-      const d = Number(naive[3]);
-      const hh = Number(naive[4] ?? "0");
-      const mm = Number(naive[5] ?? "0");
-      const ss = Number(naive[6] ?? "0");
-      const msPart = Number((naive[7] ?? "0").padEnd(3, "0"));
-      const calCheck = new Date(Date.UTC(y, m - 1, d));
-      if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && calCheck.getUTCFullYear() === y && calCheck.getUTCMonth() === m - 1 && calCheck.getUTCDate() === d && hh <= 23 && mm <= 59 && ss <= 59) {
-        return new Date(zonedWallTimeToMs(y, m, d, hh, mm, ss, WARSAW_TIMEZONE) + msPart).toISOString();
-      }
-      return null;
+    if (NAIVE_DATE_TIME_RE.test(s)) {
+      const local = parseNaiveClubDateTime(s);
+      return local === null ? null : new Date(local).toISOString();
     }
     const ms = Date.parse(s);
     if (!Number.isNaN(ms)) return new Date(ms).toISOString();
@@ -521,11 +516,13 @@ function sanitizeSiteContent(raw) {
 }
 export {
   ALLOWED_CONTENT_KEYS,
+  CLUB_TIME_ZONE,
   MAX_SITE_CONTENT_BYTES,
   MAX_SITE_CONTENT_VERSIONS,
   SITE_CONTENT_SCHEMA_VERSION,
   SUPPORTED_SITE_CONTENT_SCHEMA_VERSIONS,
   cleanVersionNote,
+  parseNaiveClubDateTime,
   sanitizeHttpsUrl,
   sanitizeSiteContent,
   validateSiteContentPayload
