@@ -130,7 +130,12 @@
       if (!TWITCH_CHANNEL_RE.test(channel)) return null;
       const safeParent = /^[a-zA-Z0-9.-]{1,128}$/.test(parentHost) ? parentHost : "localhost";
       const embedUrl = `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(safeParent)}&muted=${muted ? "true" : "false"}&autoplay=true`;
-      return { provider: "twitch", embedUrl, label: `twitch.tv/${channel}` };
+      return {
+        provider: "twitch",
+        embedUrl,
+        label: `twitch.tv/${channel}`,
+        canonicalUrl: `https://www.twitch.tv/${channel}`
+      };
     }
     if (YOUTUBE_HOSTS.has(host)) {
       let videoId = "";
@@ -146,7 +151,12 @@
       }
       if (!YOUTUBE_VIDEO_RE.test(videoId)) return null;
       const embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=${muted ? "1" : "0"}&rel=0&modestbranding=1`;
-      return { provider: "youtube", embedUrl, label: `youtube.com/watch?v=${videoId}` };
+      return {
+        provider: "youtube",
+        embedUrl,
+        label: `youtube.com/watch?v=${videoId}`,
+        canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`
+      };
     }
     return null;
   }
@@ -746,6 +756,12 @@
           uk: "\u0417\u0430\u0440\u0430\u0437 \u043D\u0435\u043C\u0430\u0454 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0457 \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0456\u0457. \u0412\u043A\u0430\u0436\u0456\u0442\u044C Twitch \u0430\u0431\u043E YouTube URL \u0443 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F\u0445 \u0441\u0446\u0435\u043D\u0438.",
           en: "No active stream right now. Configure a Twitch or YouTube URL in scene options.",
           ru: "\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0438\u0438. \u0423\u043A\u0430\u0436\u0438\u0442\u0435 Twitch \u0438\u043B\u0438 YouTube URL \u0432 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445 \u0441\u0446\u0435\u043D\u044B."
+        },
+        twitchSiteOnly: {
+          pl: "Transmisja Twitch jest dost\u0119pna tylko na stronie klubu.",
+          uk: "\u0422\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0456\u044F Twitch \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430 \u043B\u0438\u0448\u0435 \u043D\u0430 \u0441\u0430\u0439\u0442\u0456 \u043A\u043B\u0443\u0431\u0443.",
+          en: "Twitch stream is available on the club website.",
+          ru: "\u0422\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0438\u044F Twitch \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430 \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 \u0441\u0430\u0439\u0442\u0435 \u043A\u043B\u0443\u0431\u0430."
         },
         announcementTitle: {
           pl: "Og\u0142oszenie klubu",
@@ -1384,6 +1400,7 @@
 
   // src/scenes/announcement.ts
   function createAnnouncementScene() {
+    let lastSig = "";
     return {
       type: "announcement",
       render(state) {
@@ -1400,6 +1417,15 @@
           const val = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
           return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${hasPcs && g.free > 0 ? " is-avail" : ""}"><b>${esc(g.label)}:</b> <span>${val}</span></span>`;
         }).join("");
+        const heading = state.i18n.ui("availability.scenes.announcementTitle");
+        const sevLabel = state.i18n.ui(`availability.scenes.severity.${sev}`);
+        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${heading}|${sevLabel}|${sev}|${title}|${body}|${pillsHtml}`;
+        if (sig === lastSig && stage.querySelector(".tv-scene--announcement")) {
+          const clockEl = stage.querySelector(".tv-clock");
+          if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          return;
+        }
+        lastSig = sig;
         stage.innerHTML = `
         <div class="tv-scene tv-scene--announcement">
           <header class="tv-top">
@@ -1407,7 +1433,7 @@
               <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
               <div class="tv-brand__text">
                 <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
-                <h1 class="tv-brand__title">${esc(state.i18n.ui("availability.scenes.announcementTitle"))}</h1>
+                <h1 class="tv-brand__title">${esc(heading)}</h1>
               </div>
             </div>
             <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
@@ -1415,7 +1441,7 @@
 
           <main class="tv-announce-stage">
             <div class="tv-announce-card tv-announce-card--${sev}">
-              <span class="tv-announce-badge tv-announce-badge--${sev}">${esc(state.i18n.ui(`availability.scenes.severity.${sev}`))}</span>
+              <span class="tv-announce-badge tv-announce-badge--${sev}">${esc(sevLabel)}</span>
               <h2 class="tv-announce-title">${esc(title)}</h2>
               ${body ? `<p class="tv-announce-body">${esc(body)}</p>` : ""}
             </div>
@@ -1427,6 +1453,7 @@
         </div>`;
       },
       destroy() {
+        lastSig = "";
         const stage = document.getElementById("tvSceneStage");
         if (stage) stage.innerHTML = "";
       }
@@ -1435,6 +1462,7 @@
 
   // src/scenes/mapOnly.ts
   function createMapOnlyScene() {
+    let lastSig = "";
     return {
       type: "map_only",
       render(state) {
@@ -1486,6 +1514,16 @@
         ].map(
           (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
         ).join("");
+        const titleText = state.i18n.ui("availability.tv.title");
+        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${titleText}|${kpiHtml}|${zoneCardsHtml}|${svgHtml}|${legendHtml}`;
+        if (sig === lastSig && stage.querySelector(".tv-scene--map-only")) {
+          const clockEl = stage.querySelector(".tv-clock");
+          if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          const updEl = stage.querySelector(".tv-updated");
+          if (updEl) updEl.textContent = updatedText;
+          return;
+        }
+        lastSig = sig;
         stage.innerHTML = `
         <div class="tv-scene tv-scene--map-only">
           <header class="tv-top">
@@ -1493,7 +1531,7 @@
               <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
               <div class="tv-brand__text">
                 <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
-                <h1 class="tv-brand__title">${esc(state.i18n.ui("availability.tv.title"))}</h1>
+                <h1 class="tv-brand__title">${esc(titleText)}</h1>
               </div>
             </div>
             <div class="tv-maponly-cards">${kpiHtml}${zoneCardsHtml}</div>
@@ -1507,6 +1545,7 @@
         </div>`;
       },
       destroy() {
+        lastSig = "";
         const stage = document.getElementById("tvSceneStage");
         if (stage) stage.innerHTML = "";
       }
@@ -1675,6 +1714,9 @@
   // src/scenes/mapPromo.ts
   function createMapPromoScene() {
     let lastRightSig = "";
+    let lastLegendHtml = "";
+    let lastZonesHtml = "";
+    let lastMapSvgHtml = "";
     const carousel = createSlideCarousel(() => document.getElementById("tvBanners"));
     return {
       type: "map_promo",
@@ -1697,7 +1739,7 @@
         if (titleEl) titleEl.textContent = state.i18n.ui("availability.tv.title");
         if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
         if (legendEl) {
-          legendEl.innerHTML = [
+          const nextLegendHtml = [
             { cls: "free", label: state.i18n.ui("availability.state.free") },
             { cls: "busy", label: state.i18n.ui("availability.state.busy") },
             { cls: "maint", label: state.i18n.ui("availability.state.maintenance") },
@@ -1705,6 +1747,10 @@
           ].map(
             (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
           ).join("");
+          if (nextLegendHtml !== lastLegendHtml) {
+            lastLegendHtml = nextLegendHtml;
+            legendEl.innerHTML = nextLegendHtml;
+          }
         }
         if (zonesEl) {
           const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
@@ -1714,6 +1760,7 @@
             const availCls = hasPcs && g.free > 0 ? " is-avail" : "";
             return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${availCls}"><b>${esc(g.label)}:</b> <span>${countText}</span></span>`;
           }).join("");
+          let nextZonesHtml = zonePillsHtml;
           if (state.scene.options?.largeCounters) {
             let freeCount = 0;
             let busyCount = 0;
@@ -1729,18 +1776,24 @@
               <span class="tv-kpi tv-kpi--free"><b>${hasPcs ? esc(freeCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.free"))}</small></span>
               <span class="tv-kpi tv-kpi--busy"><b>${hasPcs ? esc(busyCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.busy"))}</small></span>
             </div>`;
-            zonesEl.innerHTML = `${kpiHtml}${zonePillsHtml}`;
-          } else {
-            zonesEl.innerHTML = zonePillsHtml;
+            nextZonesHtml = `${kpiHtml}${zonePillsHtml}`;
+          }
+          if (nextZonesHtml !== lastZonesHtml) {
+            lastZonesHtml = nextZonesHtml;
+            zonesEl.innerHTML = nextZonesHtml;
           }
         }
         if (mapEl && state.mapReady) {
           const byNum = state.status ? state.mapRenderer.indexPcs(state.status.pcs) : /* @__PURE__ */ new Map();
-          mapEl.innerHTML = state.mapRenderer.renderSvg(byNum, {
+          const nextMapSvg = state.mapRenderer.renderSvg(byNum, {
             interactive: false,
             svgClass: "tv-map__svg",
             labels: state.mapLabels
           });
+          if (nextMapSvg !== lastMapSvgHtml) {
+            lastMapSvgHtml = nextMapSvg;
+            mapEl.innerHTML = nextMapSvg;
+          }
         }
         if (updatedEl) {
           const updatedDate = state.status ? parseUpdatedDate(state.status.updated) : null;
@@ -1831,6 +1884,9 @@
       destroy() {
         carousel.stop();
         lastRightSig = "";
+        lastLegendHtml = "";
+        lastZonesHtml = "";
+        lastMapSvgHtml = "";
       }
     };
   }
@@ -1910,6 +1966,7 @@
     return text.length > max ? `${text.slice(0, max - 1)}\u2026` : text;
   }
   function createPricesScene() {
+    let lastSig = "";
     return {
       type: "prices",
       render(state) {
@@ -1978,6 +2035,14 @@
         }).join("")}
             </div>
           </section>` : "";
+        const titleText = state.i18n.ui("availability.scenes.pricesTitle");
+        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${titleText}|${activeBadgeText}|${zonesHtml}|${packagesHtml}`;
+        if (sig === lastSig && stage.querySelector(".tv-scene--prices")) {
+          const clockEl = stage.querySelector(".tv-clock");
+          if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          return;
+        }
+        lastSig = sig;
         stage.innerHTML = `
         <div class="tv-scene tv-scene--prices">
           <header class="tv-top">
@@ -1985,7 +2050,7 @@
               <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
               <div class="tv-brand__text">
                 <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
-                <h1 class="tv-brand__title">${esc(state.i18n.ui("availability.scenes.pricesTitle"))}</h1>
+                <h1 class="tv-brand__title">${esc(titleText)}</h1>
               </div>
             </div>
             <div class="tv-active-tariff-pill">${esc(activeBadgeText)}</div>
@@ -1998,6 +2063,7 @@
         </div>`;
       },
       destroy() {
+        lastSig = "";
         const stage = document.getElementById("tvSceneStage");
         if (stage) stage.innerHTML = "";
       }
@@ -2102,7 +2168,9 @@
         const parentHost = typeof location !== "undefined" && location.hostname ? location.hostname : "localhost";
         const muted = state.scene.options?.muted !== false;
         const embed = resolveClubStreamEmbedUrl(rawUrl, parentHost, muted);
-        const nextUrl = embed ? embed.embedUrl : "";
+        const twitchBlockedInLan = Boolean(embed && embed.provider === "twitch" && state.kioskCfg.mode === "lan");
+        const activeEmbed = twitchBlockedInLan ? null : embed;
+        const nextUrl = activeEmbed ? activeEmbed.embedUrl : "";
         if (nextUrl && nextUrl === renderedEmbedUrl && stage.querySelector("iframe.tv-stream__frame")) {
           const hudEl = stage.querySelector("#tvStreamHud");
           if (hudEl) hudEl.innerHTML = buildHudHtml(state);
@@ -2110,14 +2178,14 @@
         }
         renderedEmbedUrl = nextUrl;
         const site = state.siteCfg.site ?? {};
-        if (embed) {
+        if (activeEmbed) {
           stage.innerHTML = `
           <div class="tv-scene tv-scene--stream">
             <div class="tv-stream__viewport">
               <iframe
                 class="tv-stream__frame"
-                src="${esc(embed.embedUrl)}"
-                title="${esc(state.scene.name || "Live Stream")}"
+                src="${esc(activeEmbed.embedUrl)}"
+                title="${esc(state.scene.name || state.i18n.ui("availability.scenes.liveStreamTitle"))}"
                 allow="autoplay; fullscreen; picture-in-picture"
                 sandbox="allow-scripts allow-same-origin allow-presentation"
                 allowfullscreen
@@ -2127,12 +2195,13 @@
             </div>
           </div>`;
         } else {
+          const emptyMsg = twitchBlockedInLan ? state.i18n.ui("availability.scenes.twitchSiteOnly") : state.i18n.ui("availability.scenes.noActiveStream");
           stage.innerHTML = `
           <div class="tv-scene tv-scene--stream">
             <div class="tv-stream__empty">
               <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="72" height="72">
               <h2 class="tv-stream__empty-title">${esc(state.i18n.ui("availability.scenes.liveStreamTitle"))}</h2>
-              <p class="tv-stream__empty-desc">${esc(state.i18n.ui("availability.scenes.noActiveStream"))}</p>
+              <p class="tv-stream__empty-desc">${esc(emptyMsg)}</p>
             </div>
             <div class="tv-stream__hud" id="tvStreamHud">${buildHudHtml(state)}</div>
           </div>`;

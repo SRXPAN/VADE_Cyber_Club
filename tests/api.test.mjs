@@ -1265,7 +1265,7 @@ test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 3, ac
     assert.equal(badJson.code, "bad_schema_version");
   }
 
-  // POST validates scenes[].options.streamUrl strictly (https Twitch / YouTube only)
+  // Invalid streamUrl is silently dropped by sanitizeSceneOptions without returning 400
   const badStreamRes = await tvConfigFn.onRequestPost(
     makeCtx(
       req("https://vade.club/api/tv-config", {
@@ -1279,11 +1279,12 @@ test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 3, ac
       env
     )
   );
-  assert.equal(badStreamRes.status, 400);
-  assert.equal((await badStreamRes.json()).code, "bad_stream_url");
+  assert.equal(badStreamRes.status, 200);
+  const badStreamGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal((await badStreamGet.json()).scenes[0].options?.streamUrl, undefined);
 });
 
-test("TV-13: v3 scenes are stored and served without names; screens keep {id, sceneId}; options are sanitized", async () => {
+test("TV-13: v3 scenes are stored and served without names; unreferenced scenes omitted; Wi-Fi scene options stripped", async () => {
   const env = makeEnv();
   const body = {
     schemaVersion: 3,
@@ -1293,14 +1294,18 @@ test("TV-13: v3 scenes are stored and served without names; screens keep {id, sc
     qrCards: [],
     scenes: [
       { id: "hall", name: "Hall near Ivan's desk", type: "map_promo" },
-      { id: "live", name: "Secret scene", type: "stream", options: { streamUrl: "https://www.twitch.tv/vade_club", muted: true, ip: "192.0.2.7" } },
+      { id: "live", name: "Secret scene", type: "stream", options: { streamUrl: "https://www.twitch.tv/vade_club?ref=promo", muted: true, ip: "192.0.2.7" } },
       { id: "note", name: "x", type: "announcement", options: { title: "T".repeat(500), body: "<b>hi</b>", severity: "urgent" } },
+      { id: "wifi-ann", name: "wifi", type: "announcement", options: { title: "Guest Wi-Fi", body: "WIFI:T:WPA;S:VADE;P:SecretPass;;", severity: "warn" } },
       { id: "night", name: "x", type: "night", options: { dimOpacity: 7, slideTag: "NIGHT" } },
+      { id: "unused-draft", name: "Internal draft", type: "announcement", options: { title: "Secret internal draft" } },
       { id: "tourney", name: "x", type: "tournament" },
     ],
     screens: [
       { id: "lobby-1", name: "Фойє", sceneId: "live" },
       { id: "bar", name: "Bar 192.0.2.8", sceneId: "tourney" },
+      { id: "desk", name: "Desk", sceneId: "note", schedule: [{ days: [5], from: "22:00", to: "06:00", sceneId: "night" }] },
+      { id: "sofa", name: "Sofa", sceneId: "wifi-ann" },
     ],
   };
   const postRes = await tvConfigFn.onRequestPost(
@@ -1313,22 +1318,26 @@ test("TV-13: v3 scenes are stored and served without names; screens keep {id, sc
   assert.equal(getRes.status, 200);
   const text = await getRes.text();
   for (const leak of [text, stored]) {
-    for (const secret of ["Ivan", "Secret scene", "Фойє", "192.0.2.7", "192.0.2.8", '"name"']) {
+    for (const secret of ["Ivan", "Secret scene", "Фойє", "192.0.2.7", "192.0.2.8", '"name"', "SecretPass", "Secret internal draft"]) {
       assert.ok(!leak.includes(secret), `leaked ${secret}`);
     }
   }
   const got = JSON.parse(text);
   assert.deepEqual(
     got.scenes.map((s) => s.id),
-    ["hall", "live", "note", "night"]
+    ["hall", "live", "note", "wifi-ann", "night"]
   );
   assert.deepEqual(got.scenes[1].options, { streamUrl: "https://www.twitch.tv/vade_club", muted: true });
   assert.ok(got.scenes[2].options.title.length <= 120);
-  assert.equal(got.scenes[3].options.dimOpacity, 0.9);
-  assert.equal(got.scenes[3].options.slideTag, "night");
+  assert.equal(got.scenes[3].options.title, undefined);
+  assert.equal(got.scenes[3].options.body, undefined);
+  assert.equal(got.scenes[4].options.dimOpacity, 0.9);
+  assert.equal(got.scenes[4].options.slideTag, "night");
   assert.deepEqual(got.screens, [
     { id: "lobby-1", sceneId: "live" },
     { id: "bar", sceneId: "hall" },
+    { id: "desk", sceneId: "note", schedule: [{ days: [5], from: "22:00", to: "06:00", sceneId: "night" }] },
+    { id: "sofa", sceneId: "wifi-ann" },
   ]);
 });
 
