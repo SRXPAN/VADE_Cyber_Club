@@ -124,6 +124,9 @@ function createMockDb() {
       tvChunks = [{ idx: 0, data: rawJson }];
       tvMeta = { id: 1, updated_at: updatedAt, total_bytes: rawJson.length, chunk_count: 1 };
     },
+    getTvRaw() {
+      return [...tvChunks].sort((a, b) => a.idx - b.idx).map((c) => c.data).join("");
+    },
     prepare(sql) {
       return makeStmt(sql);
     },
@@ -146,6 +149,7 @@ function createD1Mock() {
   return {
     _pcs: base._pcs,
     setTvRaw: base.setTvRaw,
+    getTvRaw: base.getTvRaw,
     prepare(sql) {
       const stmt = base.prepare(sql);
       stmt._isSelect = sql.trim().toUpperCase().startsWith("SELECT");
@@ -1205,24 +1209,32 @@ test("API-02: tv-config rejects Unicode whitespace obfuscated javascript: scheme
   assert.equal(res.status, 400);
 });
 
-test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 2, accepts 1/2/omitted, rejects unsupported)", async () => {
+test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 3, accepts 1/2/3/omitted, migrates to one map_promo scene, rejects unsupported)", async () => {
   const env = makeEnv();
 
-  // Default empty DB returns schemaVersion: 2
+  // Default empty DB returns schemaVersion: 3 with the default map_promo scene (no scene names in public)
   const emptyGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
   assert.equal(emptyGet.status, 200);
-  assert.equal((await emptyGet.json()).schemaVersion, 2);
+  const emptyJson = await emptyGet.json();
+  assert.equal(emptyJson.schemaVersion, 3);
+  assert.deepEqual(emptyJson.scenes, [{ id: "map_promo", type: "map_promo" }]);
 
-  // Legacy v1 DB record is normalized to schemaVersion: 2 on GET
-  env.DB.setTvRaw(JSON.stringify({ schemaVersion: 1, lang: "en", slides: [], qrCards: [] }));
-  const legacyGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
-  assert.equal(legacyGet.status, 200);
-  const legacyJson = await legacyGet.json();
-  assert.equal(legacyJson.schemaVersion, 2);
-  assert.equal(legacyJson.lang, "en");
+  // Legacy v1 / v2 D1 records (stored by old launchers) are served as schemaVersion 3 with one map_promo scene
+  for (const legacyVersion of [1, 2]) {
+    env.DB.setTvRaw(
+      JSON.stringify({ schemaVersion: legacyVersion, lang: "en", slides: [], qrCards: [], screens: [{ id: "lobby-1", name: "Lobby", sceneId: "map_promo" }] })
+    );
+    const legacyGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+    assert.equal(legacyGet.status, 200);
+    const legacyJson = await legacyGet.json();
+    assert.equal(legacyJson.schemaVersion, 3);
+    assert.equal(legacyJson.lang, "en");
+    assert.deepEqual(legacyJson.scenes, [{ id: "map_promo", type: "map_promo" }]);
+    assert.deepEqual(legacyJson.screens, [{ id: "lobby-1", sceneId: "map_promo" }]);
+  }
 
-  // POST accepts schemaVersion 1, 2, or omitted and normalizes stored config to 2
-  for (const version of [1, 2, undefined]) {
+  // POST accepts schemaVersion 1, 2, 3, or omitted (old launchers keep posting) and normalizes stored config to 3
+  for (const version of [1, 2, 3, undefined]) {
     const body = version === undefined ? { lang: "pl", slides: [], qrCards: [] } : { schemaVersion: version, lang: "pl", slides: [], qrCards: [] };
     const postRes = await tvConfigFn.onRequestPost(
       makeCtx(req("https://vade.club/api/tv-config", { method: "POST", token: env.ADMIN_TOKEN, body }), env)
@@ -1231,11 +1243,13 @@ test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 2, ac
 
     const getRes = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
     assert.equal(getRes.status, 200);
-    assert.equal((await getRes.json()).schemaVersion, 2);
+    const got = await getRes.json();
+    assert.equal(got.schemaVersion, 3);
+    assert.deepEqual(got.scenes, [{ id: "map_promo", type: "map_promo" }]);
   }
 
-  // POST rejects unsupported schemaVersion values (3, "2", 0) with 400 bad_schema_version
-  for (const badVersion of [3, "2", 0]) {
+  // POST rejects unsupported schemaVersion values (4, "3", 0) with 400 bad_schema_version
+  for (const badVersion of [4, "3", 0]) {
     const badRes = await tvConfigFn.onRequestPost(
       makeCtx(
         req("https://vade.club/api/tv-config", {
@@ -1250,6 +1264,141 @@ test("TV-03: /api/tv-config enforces schemaVersion (defaults/normalizes to 2, ac
     const badJson = await badRes.json();
     assert.equal(badJson.code, "bad_schema_version");
   }
+
+  // Invalid streamUrl is silently dropped by sanitizeSceneOptions without returning 400
+  const badStreamRes = await tvConfigFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/tv-config", {
+        method: "POST",
+        token: env.ADMIN_TOKEN,
+        body: {
+          schemaVersion: 3,
+          scenes: [{ id: "live", name: "Live", type: "stream", options: { streamUrl: "https://evil.example.test/embed" } }],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(badStreamRes.status, 200);
+  const badStreamGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal((await badStreamGet.json()).scenes[0].options?.streamUrl, undefined);
+});
+
+test("TV-13: v3 scenes are stored and served without names; unreferenced scenes omitted; Wi-Fi scene options stripped", async () => {
+  const env = makeEnv();
+  const body = {
+    schemaVersion: 3,
+    updatedAt: 1765000000000,
+    lang: "pl",
+    slides: [],
+    qrCards: [],
+    scenes: [
+      { id: "hall", name: "Hall near Ivan's desk", type: "map_promo" },
+      { id: "live", name: "Secret scene", type: "stream", options: { streamUrl: "https://www.twitch.tv/vade_club?ref=promo", muted: true, ip: "192.0.2.7" } },
+      { id: "note", name: "x", type: "announcement", options: { title: "T".repeat(500), body: "<b>hi</b>", severity: "urgent" } },
+      { id: "wifi-ann", name: "wifi", type: "announcement", options: { title: "Guest Wi-Fi", body: "WIFI:T:WPA;S:VADE;P:SecretPass;;", severity: "warn" } },
+      { id: "night", name: "x", type: "night", options: { dimOpacity: 7, slideTag: "NIGHT" } },
+      { id: "unused-draft", name: "Internal draft", type: "announcement", options: { title: "Secret internal draft" } },
+      { id: "future", name: "x", type: "future_unknown_scene" },
+    ],
+    screens: [
+      { id: "lobby-1", name: "Фойє", sceneId: "live" },
+      { id: "bar", name: "Bar 192.0.2.8", sceneId: "future" },
+      { id: "desk", name: "Desk", sceneId: "note", schedule: [{ days: [5], from: "22:00", to: "06:00", sceneId: "night" }] },
+      { id: "sofa", name: "Sofa", sceneId: "wifi-ann" },
+    ],
+  };
+  const postRes = await tvConfigFn.onRequestPost(
+    makeCtx(req("https://vade.club/api/tv-config", { method: "POST", token: env.ADMIN_TOKEN, body }), env)
+  );
+  assert.equal(postRes.status, 200);
+  const stored = env.DB.getTvRaw();
+  assert.ok(stored.length > 0);
+  const getRes = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal(getRes.status, 200);
+  const text = await getRes.text();
+  for (const leak of [text, stored]) {
+    for (const secret of ["Ivan", "Secret scene", "Фойє", "192.0.2.7", "192.0.2.8", '"name"', "SecretPass", "Secret internal draft"]) {
+      assert.ok(!leak.includes(secret), `leaked ${secret}`);
+    }
+  }
+  const got = JSON.parse(text);
+  assert.deepEqual(
+    got.scenes.map((s) => s.id),
+    ["hall", "live", "note", "wifi-ann", "night"]
+  );
+  assert.deepEqual(got.scenes[1].options, { streamUrl: "https://www.twitch.tv/vade_club", muted: true });
+  assert.ok(got.scenes[2].options.title.length <= 120);
+  assert.equal(got.scenes[3].options.title, undefined);
+  assert.equal(got.scenes[3].options.body, undefined);
+  assert.equal(got.scenes[4].options.dimOpacity, 0.9);
+  assert.equal(got.scenes[4].options.slideTag, "night");
+  assert.deepEqual(got.screens, [
+    { id: "lobby-1", sceneId: "live" },
+    { id: "bar", sceneId: "hall" },
+    { id: "desk", sceneId: "note", schedule: [{ days: [5], from: "22:00", to: "06:00", sceneId: "night" }] },
+    { id: "sofa", sceneId: "wifi-ann" },
+  ]);
+});
+
+test("TV-14/15: /api/tv-config sanitizes & clamps schedules, slide days/crop ranges, ticker, and seasonalTheme without screen names", async () => {
+  const env = makeEnv();
+  const richPost = await tvConfigFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/tv-config", {
+        method: "POST",
+        token: env.ADMIN_TOKEN,
+        body: {
+          schemaVersion: 3,
+          seasonalTheme: "snow",
+          ticker: { enabled: true, speed: 500, text: { pl: "  Promocja!  ", uk: "  Акція  " } },
+          slides: [
+            {
+              id: "crop-slide",
+              imageDataUrl: TV_PNG,
+              mode: "image_only",
+              focusX: -15,
+              focusY: 200,
+              zoom: 3.4,
+              days: [6, 1, 9, 1],
+              timeFrom: "9:05",
+              timeTo: "22:00",
+            },
+          ],
+          scenes: [{ id: "main", name: "Secret Main", type: "map_promo", options: { largeCounters: true } }],
+          screens: [
+            {
+              id: "lobby-1",
+              name: "Secret Lobby",
+              sceneId: "main",
+              seasonalTheme: "halloween",
+              schedule: [{ days: [5, 6], from: "22:00", to: "06:00", sceneId: "main" }],
+            },
+          ],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(richPost.status, 200);
+  const richGet = await tvConfigFn.onRequestGet(makeCtx(req("https://vade.club/api/tv-config"), env));
+  assert.equal(richGet.status, 200);
+  const richText = await richGet.text();
+  assert.ok(!richText.includes("Secret Lobby"));
+  assert.ok(!richText.includes("Secret Main"));
+  const richJson = JSON.parse(richText);
+  assert.equal(richJson.seasonalTheme, "snow");
+  assert.deepEqual(richJson.ticker, { enabled: true, speed: 200, text: { pl: "Promocja!", ua: "Акція" } });
+  assert.equal(richJson.slides[0].focusX, 0);
+  assert.equal(richJson.slides[0].focusY, 100);
+  assert.equal(richJson.slides[0].zoom, 2);
+  assert.deepEqual(richJson.slides[0].days, [1, 6]);
+  assert.equal(richJson.slides[0].timeFrom, "09:05");
+  assert.equal(richJson.slides[0].timeTo, "22:00");
+  assert.equal(richJson.scenes[0].options.largeCounters, true);
+  assert.equal(richJson.screens[0].name, undefined);
+  assert.equal(richJson.screens[0].seasonalTheme, "halloween");
+  assert.deepEqual(richJson.screens[0].schedule, [{ days: [5, 6], from: "22:00", to: "06:00", sceneId: "main" }]);
 });
 
 test("wrangler.toml defines [vars] LEGACY_TOKENS as string without secrets or long hex tokens", () => {
@@ -1282,4 +1431,42 @@ test("wrangler.toml defines [vars] LEGACY_TOKENS as string without secrets or lo
     );
     assert.doesNotMatch(line, /\b[0-9a-fA-F]{32,}\b/, `wrangler.toml не повинен містити hex-рядок, схожий на токен: ${line}`);
   }
+});
+
+test("POST /api/club-status supports reserved status + reservedFrom without leaking notes, counts reserved separately, and safely ignores unknown status", async () => {
+  const env = makeEnv();
+  const reservedFrom = "2026-12-05T18:00:00.000Z";
+  const res = await clubStatusFn.onRequestPost(
+    makeCtx(
+      req("https://vade.club/api/club-status", {
+        method: "POST",
+        token: env.VADE_TOKEN,
+        body: {
+          updatedAt: new Date().toISOString(),
+          pcs: [
+            { id: 1, zone: "Regular", status: "reserved", reservedFrom, note: "SECRET_VIP_CLIENT" },
+            { id: 2, zone: "Regular", status: "free" },
+            { id: 3, zone: "Regular", status: "unknown_future_state" },
+          ],
+        },
+      }),
+      env
+    )
+  );
+  assert.equal(res.status, 200);
+  const posted = await res.json();
+  // PC 3 with unknown status was safely skipped without crashing
+  assert.equal(posted.pcs, 2);
+
+  const statusRes = await statusFn.onRequestGet(makeCtx(req("https://vade.club/api/status"), env));
+  assert.equal(statusRes.status, 200);
+  const statusJson = await statusRes.json();
+  assert.equal(statusJson.reserved, 1);
+  assert.equal(statusJson.free, 1);
+  assert.equal(statusJson.total, 2);
+
+  const pc1 = statusJson.pcs.find((p) => p.id === "vade:1");
+  assert.equal(pc1.state, "reserved");
+  assert.equal(pc1.since, Math.floor(Date.parse(reservedFrom) / 1000));
+  assert.equal(JSON.stringify(statusJson).includes("SECRET_VIP_CLIENT"), false);
 });

@@ -16,7 +16,13 @@ import {
 import { verifyAdminAuth } from "../_lib/auth.js";
 
 // Стан Vade Launcher → стан на сайті
-const STATE = { free: "free", occupied: "busy", maintenance: "maintenance", offline: "offline" };
+const STATE = {
+  free: "free",
+  occupied: "busy",
+  reserved: "reserved",
+  maintenance: "maintenance",
+  offline: "offline",
+};
 
 // Зони Vade Launcher → назви зон у vade/config.js
 const ZONE = { regular: "Standard", stream: "Streamer" };
@@ -67,7 +73,20 @@ export async function onRequestPost(ctx) {
   for (const p of body.pcs) {
     const n = p?.id;
     if (!Number.isInteger(n) || n <= 0 || n > 99999 || pcs.has(n) || !Object.hasOwn(STATE, p?.status)) continue;
-    pcs.set(n, { id: `${VADE_PREFIX}${n}`, name: `PC ${n}`, zone: zoneName(p.zone), pos: n, state: STATE[p.status] });
+    const state = STATE[p.status];
+    let reservedSince = null;
+    if (state === "reserved" && typeof p.reservedFrom === "string") {
+      const ms = Date.parse(p.reservedFrom);
+      if (Number.isFinite(ms) && ms > 0) reservedSince = Math.floor(ms / 1000);
+    }
+    pcs.set(n, {
+      id: `${VADE_PREFIX}${n}`,
+      name: `PC ${n}`,
+      zone: zoneName(p.zone),
+      pos: n,
+      state,
+      since: reservedSince,
+    });
   }
 
   const event = request.headers.get("X-Vade-Event") || "";
@@ -93,8 +112,9 @@ export async function onRequestPost(ctx) {
     for (const pc of pcs.values()) {
       const prev = old.get(pc.id);
       old.delete(pc.id);
-      const sameState = !!prev && !wasStale && prev.state === pc.state;
+      const sameState = !!prev && !wasStale && prev.state === pc.state && (pc.since == null || prev.since === pc.since);
       if (sameState && prev.name === pc.name && prev.zone === pc.zone && prev.pos === pc.pos) continue;
+      const nextSince = pc.since != null ? pc.since : sameState ? prev.since : now;
       writes.push(
         db
           .prepare(
@@ -104,7 +124,7 @@ export async function onRequestPost(ctx) {
                name = excluded.name, zone = excluded.zone, pos = excluded.pos, state = excluded.state,
                since = excluded.since, seen = excluded.seen, detail = excluded.detail`
           )
-          .bind(pc.id, pc.name, pc.zone, pc.pos, pc.state, sameState ? prev.since : now, now)
+          .bind(pc.id, pc.name, pc.zone, pc.pos, pc.state, nextSince, now)
       );
     }
     for (const id of old.keys()) writes.push(db.prepare("DELETE FROM pcs WHERE id = ?1").bind(id));

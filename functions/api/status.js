@@ -55,7 +55,7 @@ export async function onRequestGet(ctx) {
   const limit = offlineAfter(env);
   // ПК від Vade Launcher свіжі, поки свіжий сам Vade Launcher (він шле весь клуб разом, heartbeat раз на 10 хв)
   const vadeFresh = !!vade && now - vade.seen <= vade.ttl;
-  const counts = { free: 0, busy: 0, maintenance: 0, offline: 0 };
+  const counts = { free: 0, busy: 0, reserved: 0, maintenance: 0, offline: 0 };
 
   const pcs = results
     .map((row) => {

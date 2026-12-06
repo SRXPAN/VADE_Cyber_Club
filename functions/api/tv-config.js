@@ -63,13 +63,21 @@ function withoutDroppedItems(src) {
   return out;
 }
 
-// Екрани на публічному сайті — лише {id, sceneId}: назви екранів (місця в клубі) не публікуються
-// ні в D1 (POST), ні в GET, навіть якщо згенерована схема ще їх пропускає.
+// Екрани на публічному сайті — лише {id, sceneId, schedule?, seasonalTheme?} (завдання 14–15): назви екранів
+// (місця в клубі) не публікуються ні в D1 (POST), ні в GET, навіть якщо згенерована схема ще їх пропускає.
+// schedule і seasonalTheme уже очищені згенерованою схемою (години, дні 0–6, відомі сцени, відома тема).
 function publicScreens(screens) {
   if (!Array.isArray(screens)) return [];
   return screens
     .filter((s) => s && typeof s === "object" && typeof s.id === "string")
-    .map((s) => ({ id: s.id, sceneId: typeof s.sceneId === "string" ? s.sceneId : DEFAULT_TV_SCENE_ID }));
+    .map((s) => ({
+      id: s.id,
+      sceneId: typeof s.sceneId === "string" ? s.sceneId : DEFAULT_TV_SCENE_ID,
+      ...(Array.isArray(s.schedule) && s.schedule.length ? { schedule: s.schedule } : {}),
+      ...(s.seasonalTheme === "snow" || s.seasonalTheme === "halloween" || s.seasonalTheme === "none"
+        ? { seasonalTheme: s.seasonalTheme }
+        : {}),
+    }));
 }
 
 // Публічний санітайзер: згенерована схема + відкидання на сирих полях (і для POST, і для старих рядків D1 на GET).

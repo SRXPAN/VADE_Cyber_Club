@@ -2695,6 +2695,15 @@ button {
   --pc-fill: rgba(255, 181, 71, 0.14);
 }
 
+.map-pc--reserved {
+  --pc-c: #38bdf8;
+  --pc-fill: rgba(56, 189, 248, 0.18);
+}
+
+.map-pc--reserved .map-pc__led {
+  filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.85));
+}
+
 .map-pc--offline {
   --pc-c: #525b6c;
   --pc-fill: rgba(22, 27, 38, 0.72);
@@ -2760,6 +2769,10 @@ button {
 
 .club-map__tooltip--maintenance {
   --tip-c: #ffb547;
+}
+
+.club-map__tooltip--reserved {
+  --tip-c: #38bdf8;
 }
 
 .club-map__tooltip--offline {
@@ -2927,6 +2940,10 @@ button {
   --c: #ffb547;
 }
 
+.pc--reserved {
+  --c: #38bdf8;
+}
+
 .pc--offline {
   --c: var(--faint);
   opacity: 0.55;
@@ -2986,6 +3003,10 @@ button {
 
 .pcs__key.pc--maintenance {
   --c: #ffb547;
+}
+
+.pcs__key.pc--reserved {
+  --c: #38bdf8;
 }
 
 /* На широкому екрані плитки й елементи керування — таке саме «скло», як інші картки */
@@ -3601,6 +3622,10 @@ button {
 
 .pc-sheet--maintenance {
   --sheet-c: #ffb547;
+}
+
+.pc-sheet--reserved {
+  --sheet-c: #38bdf8;
 }
 
 .pc-sheet--offline {

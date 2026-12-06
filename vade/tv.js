@@ -1,5 +1,530 @@
 "use strict";
 (() => {
+  // ../protocol/src/media.ts
+  var MEDIA_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  var MEDIA_MAX_VIDEO_BYTES = 30 * 1024 * 1024;
+
+  // ../protocol/src/schedule.ts
+  var DAY = 1440;
+  function parseHHMM(value) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h > 23 || min > 59) return null;
+    return h * 60 + min;
+  }
+  function formatHHMM(minuteOfDay) {
+    const v = (Math.round(minuteOfDay) % DAY + DAY) % DAY;
+    return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`;
+  }
+
+  // ../protocol/src/warsawTime.ts
+  var WARSAW_TIMEZONE = "Europe/Warsaw";
+  var CTRL_RE = /[\u0000-\u001f\u007f]/g;
+  var CLUB_TIME_ZONE = WARSAW_TIMEZONE;
+  var NAIVE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/;
+  var clubTzFormatter = null;
+  function clubTzOffsetMs(utcMs) {
+    if (!clubTzFormatter) {
+      clubTzFormatter = new Intl.DateTimeFormat("en-US", {
+        timeZone: CLUB_TIME_ZONE,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+      });
+    }
+    const p = {};
+    for (const part of clubTzFormatter.formatToParts(new Date(utcMs))) p[part.type] = part.value;
+    const wallMs = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
+    return wallMs - (utcMs - (utcMs % 1e3 + 1e3) % 1e3);
+  }
+  function parseNaiveClubDateTime(s) {
+    const m = NAIVE_DATE_TIME_RE.exec(s);
+    if (!m) return null;
+    const [y, mo, d, h = 0, mi = 0, sec = 0] = m.slice(1, 7).map((x) => x === void 0 ? 0 : Number(x));
+    const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+    if (h > 23 || mi > 59 || sec > 59) return null;
+    const wall = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
+    const check = new Date(wall);
+    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
+    const first = wall - clubTzOffsetMs(wall);
+    return wall - clubTzOffsetMs(first);
+  }
+  function sanitizeTimestamp(v) {
+    if (v === null || v === void 0 || v === "") return null;
+    if (typeof v === "number") {
+      return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
+    }
+    if (typeof v === "string") {
+      const s = v.replace(CTRL_RE, "").trim().slice(0, 64);
+      if (!s) return null;
+      if (NAIVE_DATE_TIME_RE.test(s)) {
+        const local = parseNaiveClubDateTime(s);
+        return local === null ? null : new Date(local).toISOString();
+      }
+      const ms = Date.parse(s);
+      if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+    }
+    return null;
+  }
+  function sanitizeTimestampIso(v) {
+    const ts = sanitizeTimestamp(v);
+    if (ts === null) return null;
+    return typeof ts === "number" ? new Date(ts).toISOString() : ts;
+  }
+
+  // ../protocol/src/tournament.ts
+  var BYE_PARTICIPANT = "BYE";
+  var CONTROL_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  function cleanText(raw, maxLen) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(CONTROL_RE, "").trim().slice(0, maxLen);
+  }
+  function cleanParticipants(raw, max = 16) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of raw) {
+      if (out.length >= max) break;
+      const name = cleanText(item, 60);
+      if (!name || name.toUpperCase() === BYE_PARTICIPANT) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(name);
+    }
+    return out;
+  }
+  function resolveBracketSize(participantCount) {
+    if (participantCount <= 4) return 4;
+    if (participantCount <= 8) return 8;
+    return 16;
+  }
+  function computeTournamentStandings(participants, matches) {
+    const byName = /* @__PURE__ */ new Map();
+    const ensure = (name) => {
+      if (!name || name === BYE_PARTICIPANT) return null;
+      const existing = byName.get(name);
+      if (existing) return existing;
+      const created = {
+        participant: name,
+        played: 0,
+        wins: 0,
+        draws: 0,
+        losses: 0,
+        scoreFor: 0,
+        scoreAgainst: 0,
+        points: 0
+      };
+      byName.set(name, created);
+      return created;
+    };
+    for (const p of cleanParticipants(participants, 16)) ensure(p);
+    for (const m of matches) {
+      if (m.status !== "done") continue;
+      if (!m.teamA || !m.teamB || m.teamA === BYE_PARTICIPANT || m.teamB === BYE_PARTICIPANT) continue;
+      const a = ensure(m.teamA);
+      const b = ensure(m.teamB);
+      if (!a || !b) continue;
+      a.played += 1;
+      b.played += 1;
+      const sA = typeof m.scoreA === "number" && Number.isFinite(m.scoreA) ? m.scoreA : null;
+      const sB = typeof m.scoreB === "number" && Number.isFinite(m.scoreB) ? m.scoreB : null;
+      if (sA !== null && sB !== null) {
+        a.scoreFor += sA;
+        a.scoreAgainst += sB;
+        b.scoreFor += sB;
+        b.scoreAgainst += sA;
+      }
+      if (m.winner && m.winner === m.teamA) {
+        a.wins += 1;
+        a.points += 3;
+        b.losses += 1;
+      } else if (m.winner && m.winner === m.teamB) {
+        b.wins += 1;
+        b.points += 3;
+        a.losses += 1;
+      } else if (sA !== null && sB !== null) {
+        if (sA > sB) {
+          a.wins += 1;
+          a.points += 3;
+          b.losses += 1;
+        } else if (sB > sA) {
+          b.wins += 1;
+          b.points += 3;
+          a.losses += 1;
+        } else {
+          a.draws += 1;
+          b.draws += 1;
+          a.points += 1;
+          b.points += 1;
+        }
+      }
+    }
+    return [...byName.values()].sort((x, y) => {
+      if (y.points !== x.points) return y.points - x.points;
+      if (y.wins !== x.wins) return y.wins - x.wins;
+      const diffY = y.scoreFor - y.scoreAgainst;
+      const diffX = x.scoreFor - x.scoreAgainst;
+      if (diffY !== diffX) return diffY - diffX;
+      return x.participant.localeCompare(y.participant);
+    });
+  }
+  function findNextTournamentMatch(matches) {
+    const playable = (m) => Boolean(m.teamA && m.teamB && m.teamA !== BYE_PARTICIPANT && m.teamB !== BYE_PARTICIPANT);
+    const live = matches.find((m) => m.status === "live" && playable(m));
+    if (live) return live;
+    const pending = matches.filter((m) => m.status === "pending" && playable(m)).sort((a, b) => a.round - b.round || a.slot - b.slot);
+    return pending[0] ?? null;
+  }
+
+  // ../protocol/src/tv.ts
+  var DEFAULT_TV_SCREEN_ID = "default";
+  var DEFAULT_TV_SCENE_ID = "map_promo";
+  var TV_SCREEN_ID_RE = /^[a-zA-Z0-9-]{1,32}$/;
+  var TV_SCENE_TYPES = [
+    "map_promo",
+    "map_only",
+    "promo_full",
+    "prices",
+    "stream",
+    "announcement",
+    "night",
+    "tournament"
+  ];
+  var TV_LIMITS = {
+    maxSlides: 8,
+    maxQrCards: 4,
+    maxScreens: 64,
+    maxScenes: 24,
+    maxScheduleRules: 24,
+    minDurationSec: 5,
+    maxDurationSec: 30,
+    defaultDurationSec: 8,
+    minFocus: 0,
+    maxFocus: 100,
+    minZoom: 1,
+    maxZoom: 2,
+    minTickerSpeed: 20,
+    maxTickerSpeed: 200,
+    defaultTickerSpeed: 70,
+    maxTickerTextLen: 400,
+    minPort: 1024,
+    maxPort: 65535,
+    maxDataUrlBytes: 15e5
+  };
+  var TV_PUBLIC_MAX_BODY_BYTES = 4 * 1024 * 1024;
+  var HTTP_URL_RE = /^https?:\/\//i;
+  var INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  var INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  var WIFI_LABEL_RE = /wi-?fi|wlan|has[lł]o|пароль|password/i;
+  function isWifiQrText(v) {
+    return typeof v === "string" && /WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
+  }
+  function looksLikeWifiLabel(...texts) {
+    return texts.some((t) => typeof t === "string" && WIFI_LABEL_RE.test(t.replace(INVISIBLE_FORMAT_RE, "")));
+  }
+  var EDGE_INVISIBLE_OR_SPACE_RE = new RegExp(`^(?:${INVISIBLE_OR_SPACE_RE.source})+|(?:${INVISIBLE_OR_SPACE_RE.source})+$`, "g");
+  var TWITCH_HOSTS = /* @__PURE__ */ new Set(["twitch.tv", "www.twitch.tv", "m.twitch.tv", "player.twitch.tv"]);
+  var YOUTUBE_HOSTS = /* @__PURE__ */ new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtube-nocookie.com"]);
+  var TWITCH_CHANNEL_RE = /^[a-zA-Z0-9_]{1,32}$/;
+  var YOUTUBE_VIDEO_RE = /^[a-zA-Z0-9_-]{11}$/;
+  function resolveStreamEmbedUrl(rawUrl, parentHost = "localhost", muted = true) {
+    if (typeof rawUrl !== "string") return null;
+    const cleaned = rawUrl.replace(INVISIBLE_FORMAT_RE, "").trim();
+    if (!cleaned || cleaned.length > 300) return null;
+    let parsed;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (TWITCH_HOSTS.has(host)) {
+      let channel = "";
+      if (host === "player.twitch.tv") {
+        channel = (parsed.searchParams.get("channel") ?? "").trim();
+      } else {
+        const segs = parsed.pathname.split("/").filter(Boolean);
+        if (segs.length === 1) channel = segs[0] ?? "";
+      }
+      if (!TWITCH_CHANNEL_RE.test(channel)) return null;
+      const safeParent = /^[a-zA-Z0-9.-]{1,128}$/.test(parentHost) ? parentHost : "localhost";
+      const embedUrl = `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(safeParent)}&muted=${muted ? "true" : "false"}&autoplay=true`;
+      return {
+        provider: "twitch",
+        embedUrl,
+        label: `twitch.tv/${channel}`,
+        canonicalUrl: `https://www.twitch.tv/${channel}`
+      };
+    }
+    if (YOUTUBE_HOSTS.has(host)) {
+      let videoId = "";
+      if (host === "youtu.be") {
+        videoId = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+      } else {
+        const segs = parsed.pathname.split("/").filter(Boolean);
+        if (parsed.pathname === "/watch") {
+          videoId = parsed.searchParams.get("v") ?? "";
+        } else if ((segs[0] === "embed" || segs[0] === "live") && segs[1]) {
+          videoId = segs[1];
+        }
+      }
+      if (!YOUTUBE_VIDEO_RE.test(videoId)) return null;
+      const embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=${muted ? "1" : "0"}&rel=0&modestbranding=1`;
+      return {
+        provider: "youtube",
+        embedUrl,
+        label: `youtube.com/watch?v=${videoId}`,
+        canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`
+      };
+    }
+    return null;
+  }
+  function sanitizeTimeHHMM(raw) {
+    if (typeof raw !== "string") return void 0;
+    const m = parseHHMM(raw);
+    return m === null ? void 0 : formatHHMM(m);
+  }
+  function sanitizeDays(raw) {
+    if (!Array.isArray(raw)) return void 0;
+    const set = /* @__PURE__ */ new Set();
+    for (const item of raw) {
+      const n = Number(item);
+      if (Number.isInteger(n) && n >= 0 && n <= 6) {
+        set.add(n);
+      }
+    }
+    return set.size > 0 ? [...set].sort((a, b) => a - b) : void 0;
+  }
+  function sanitizeSeasonalTheme(raw) {
+    return raw === "none" || raw === "snow" || raw === "halloween" ? raw : void 0;
+  }
+  function sanitizeAnnouncementOverlay(raw, publicOnly = false) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rec = raw;
+    const until = sanitizeTimestampIso(rec.until);
+    if (!until) return null;
+    const cleanAnnText = (v) => {
+      if (typeof v !== "string") return "";
+      if (publicOnly && isPublicWifiFreeText(v)) return "";
+      return v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
+    };
+    let text = null;
+    if (typeof rec.text === "string") {
+      const s = cleanAnnText(rec.text);
+      if (s) text = s;
+    } else if (rec.text && typeof rec.text === "object" && !Array.isArray(rec.text)) {
+      const obj = rec.text;
+      const pl = cleanAnnText(obj.pl);
+      const ua = cleanAnnText(obj.ua ?? obj.uk);
+      const en = cleanAnnText(obj.en);
+      if (pl || ua || en) {
+        text = {
+          ...pl ? { pl } : {},
+          ...ua ? { ua } : {},
+          ...en ? { en } : {}
+        };
+      }
+    }
+    if (!text) return null;
+    const screens = [];
+    if (Array.isArray(rec.screens)) {
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of rec.screens) {
+        if (screens.length >= TV_LIMITS.maxScreens) break;
+        if (typeof item !== "string") continue;
+        const cleanId = item.trim();
+        if (!TV_SCREEN_ID_RE.test(cleanId) || seen.has(cleanId)) continue;
+        seen.add(cleanId);
+        screens.push(cleanId);
+      }
+    }
+    const severity = rec.severity === "info" || rec.severity === "warn" || rec.severity === "urgent" ? rec.severity : "urgent";
+    return {
+      text,
+      until,
+      ...screens.length > 0 ? { screens } : {},
+      severity
+    };
+  }
+  function resolveActiveAnnouncement(announcement, screenId, now = /* @__PURE__ */ new Date()) {
+    const clean = sanitizeAnnouncementOverlay(announcement);
+    if (!clean) return null;
+    const nowMs = now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(String(now));
+    const untilMs = Date.parse(clean.until);
+    if (!Number.isFinite(nowMs) || !Number.isFinite(untilMs) || untilMs <= nowMs) return null;
+    const cleanScreen = sanitizeTvScreenId(screenId);
+    if (clean.screens && clean.screens.length > 0 && !clean.screens.includes(cleanScreen)) return null;
+    return clean;
+  }
+  function sanitizeTvScreenId(raw, fallback = DEFAULT_TV_SCREEN_ID) {
+    if (typeof raw !== "string") return fallback;
+    const trimmed = raw.trim();
+    return TV_SCREEN_ID_RE.test(trimmed) ? trimmed : fallback;
+  }
+  function defaultTvScenes() {
+    return [{ id: DEFAULT_TV_SCENE_ID, name: "Map + Promo", type: "map_promo" }];
+  }
+  function isPublicWifiFreeText(raw) {
+    return isWifiQrText(raw) || looksLikeWifiLabel(raw);
+  }
+  var WEEKDAY_MAP = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6
+  };
+  function getWallClockInTz(nowMs, tz) {
+    const d = new Date(nowMs);
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23"
+      }).formatToParts(d);
+      const get = (type) => parts.find((p) => p.type === type)?.value ?? "";
+      const day = WEEKDAY_MAP[get("weekday")] ?? d.getUTCDay();
+      let hour = Number(get("hour"));
+      if (hour === 24) hour = 0;
+      const min = Number(get("minute"));
+      const minute = (Number.isFinite(hour) ? hour : 0) * 60 + (Number.isFinite(min) ? min : 0);
+      return { day, prevDay: (day + 6) % 7, minute };
+    } catch {
+      return tz === WARSAW_TIMEZONE ? { day: d.getUTCDay(), prevDay: (d.getUTCDay() + 6) % 7, minute: d.getUTCHours() * 60 + d.getUTCMinutes() } : getWallClockInTz(nowMs, WARSAW_TIMEZONE);
+    }
+  }
+  function matchesDayTimeWindow(days, fromStr, toStr, day, prevDay, minute) {
+    const fromMin = parseHHMM(fromStr);
+    const toMin = parseHHMM(toStr);
+    if (fromMin === null || toMin === null) return false;
+    const onDay = (d) => !days || days.length === 0 || days.includes(d);
+    if (fromMin < toMin) return onDay(day) && minute >= fromMin && minute < toMin;
+    if (fromMin === toMin) return onDay(day);
+    return onDay(day) && minute >= fromMin || onDay(prevDay) && minute < toMin;
+  }
+  function parseSlideBoundMs(raw) {
+    const iso = sanitizeTimestampIso(raw);
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  function toNowMs(now) {
+    const ms = now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(String(now));
+    return Number.isFinite(ms) ? ms : Date.now();
+  }
+  function isSlideInDateWindow(slide, nowMs) {
+    const start = parseSlideBoundMs(slide?.startAt);
+    const end = parseSlideBoundMs(slide?.endAt);
+    if (start !== null && nowMs < start) return false;
+    if (end !== null && nowMs >= end) return false;
+    return true;
+  }
+  function isSlideActiveAt(slide, now = Date.now(), tz = WARSAW_TIMEZONE) {
+    if (!slide || typeof slide !== "object") return false;
+    const nowMs = toNowMs(now);
+    if (!isSlideInDateWindow(slide, nowMs)) return false;
+    const days = sanitizeDays(slide.days);
+    const timeFrom = sanitizeTimeHHMM(slide.timeFrom);
+    const timeTo = sanitizeTimeHHMM(slide.timeTo);
+    if (!days && !timeFrom && !timeTo) return true;
+    const { day, prevDay, minute } = getWallClockInTz(nowMs, tz || WARSAW_TIMEZONE);
+    if (timeFrom && timeTo) return matchesDayTimeWindow(days, timeFrom, timeTo, day, prevDay, minute);
+    if (days && !days.includes(day)) return false;
+    if (timeFrom) return minute >= (parseHHMM(timeFrom) ?? 0);
+    if (timeTo) return minute < (parseHHMM(timeTo) ?? 0);
+    return true;
+  }
+  var UTM_PARAMS = [
+    ["utm_source", "tv"],
+    ["utm_medium", "screen"]
+  ];
+  function appendTvQrUtm(qrText, screenId, siteUrl) {
+    if (typeof qrText !== "string") return "";
+    const trimmed = qrText.trim();
+    if (!trimmed || !HTTP_URL_RE.test(trimmed) || isWifiQrText(trimmed)) return trimmed;
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return trimmed;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return trimmed;
+    if (!siteUrl || !siteUrl.trim()) return trimmed;
+    try {
+      const site = siteUrl.trim();
+      const siteOrigin = new URL(site.includes("://") ? site : `https://${site}`);
+      const normHost = (h) => h.replace(/^www\./i, "").toLowerCase();
+      if (normHost(parsed.hostname) !== normHost(siteOrigin.hostname)) return trimmed;
+    } catch {
+      return trimmed;
+    }
+    const existing = new Set([...parsed.searchParams.keys()].map((k) => k.toLowerCase()));
+    for (const [key, value] of UTM_PARAMS) {
+      if (!existing.has(key)) parsed.searchParams.append(key, value);
+    }
+    if (!existing.has("utm_campaign")) parsed.searchParams.append("utm_campaign", sanitizeTvScreenId(screenId));
+    return parsed.toString();
+  }
+  function selectSceneSlides(slides, scene, now = /* @__PURE__ */ new Date(), tz = WARSAW_TIMEZONE) {
+    const nowMs = toNowMs(now);
+    const nightTag = scene.type === "night" ? scene.options?.slideTag?.trim().toLowerCase() || "night" : "";
+    const list = Array.isArray(slides) ? slides : [];
+    return list.filter((s) => {
+      if (!s || s.enabled === false || !s.imageDataUrl) return false;
+      if (!isSlideActiveAt(s, nowMs, tz)) return false;
+      if (!nightTag) return true;
+      const tags = Array.isArray(s.tags) ? s.tags.map((t) => String(t).trim().toLowerCase()) : [];
+      return tags.includes(nightTag);
+    });
+  }
+  function resolveScreenState(config, screenId, now = /* @__PURE__ */ new Date(), tz = WARSAW_TIMEZONE) {
+    const cleanId = sanitizeTvScreenId(screenId);
+    const nowMs = toNowMs(now);
+    const { day, prevDay, minute } = getWallClockInTz(nowMs, tz || WARSAW_TIMEZONE);
+    const rawScenes = Array.isArray(config?.scenes) ? config.scenes : [];
+    const validScenes = rawScenes.filter(
+      (sc) => Boolean(sc && typeof sc.id === "string" && TV_SCENE_TYPES.includes(sc.type))
+    );
+    const scenes = validScenes.length > 0 ? validScenes : defaultTvScenes();
+    const sceneById = new Map(scenes.map((sc) => [sc.id, sc]));
+    const screens = Array.isArray(config?.screens) ? config.screens : [];
+    const screenRec = screens.find((s) => s && s.id === cleanId);
+    let matchedRule = null;
+    let activeScene;
+    for (const rule of Array.isArray(screenRec?.schedule) ? screenRec.schedule : []) {
+      if (!rule || typeof rule !== "object") continue;
+      const candidate = sceneById.get(rule.sceneId);
+      if (!candidate) continue;
+      if (matchesDayTimeWindow(sanitizeDays(rule.days), rule.from, rule.to, day, prevDay, minute)) {
+        matchedRule = rule;
+        activeScene = candidate;
+        break;
+      }
+    }
+    if (!activeScene && screenRec?.sceneId) activeScene = sceneById.get(screenRec.sceneId);
+    if (!activeScene) activeScene = scenes[0];
+    const theme = sanitizeSeasonalTheme(screenRec?.seasonalTheme) ?? sanitizeSeasonalTheme(config?.seasonalTheme) ?? "none";
+    return {
+      screenId: cleanId,
+      scene: activeScene,
+      matchedRule,
+      slides: selectSceneSlides(config?.slides, activeScene, nowMs, tz),
+      seasonalTheme: theme
+    };
+  }
+
   // src/config.ts
   var KIOSK_VERSION = "0.1.0";
   var DEFAULT_SCREEN_ID = "default";
@@ -29,6 +554,28 @@
       return null;
     }
   }
+  function resolvePreviewSceneId(search) {
+    if (!search) return null;
+    try {
+      const raw = new URLSearchParams(search).get("scene");
+      if (!raw) return null;
+      const trimmed = raw.trim();
+      return /^[a-zA-Z0-9_-]{1,32}$/.test(trimmed) ? trimmed : null;
+    } catch {
+      return null;
+    }
+  }
+  function resolvePreviewAt(search) {
+    if (!search) return null;
+    try {
+      const raw = new URLSearchParams(search).get("at");
+      if (!raw) return null;
+      const ms = Date.parse(raw.trim());
+      return Number.isFinite(ms) ? new Date(ms) : null;
+    } catch {
+      return null;
+    }
+  }
   function nonEmptyUrl(value, fallback) {
     return typeof value === "string" && value.trim() ? value.trim() : fallback;
   }
@@ -39,9 +586,14 @@
     const raw = win.VADE_KIOSK_CONFIG ?? {};
     const siteCfg = win.VADE_CONFIG ?? {};
     const mode = raw.mode === "lan" ? "lan" : "site";
+    const locOrigin = mode === "site" && typeof location !== "undefined" && typeof location.origin === "string" && location.origin !== "null" ? location.origin : "";
+    const siteUrl = nonEmptyUrl(raw.siteUrl, nonEmptyUrl(siteCfg.site?.url, locOrigin));
     const statusUrl = nonEmptyUrl(raw.statusUrl, nonEmptyUrl(siteCfg.availability?.endpoint, "/api/status"));
     const configUrl = nonEmptyUrl(raw.configUrl, "/api/tv-config");
     const layoutUrl = nonEmptyUrl(raw.layoutUrl, "/api/map-layout");
+    const contentUrl = nonEmptyUrl(raw.contentUrl, "/api/site-content");
+    const contentDefaultUrl = nonEmptyUrl(raw.contentDefaultUrl, "content.default.json");
+    const tournamentUrl = nonEmptyUrl(raw.tournamentUrl, "/api/tournament");
     const eventsUrl = nonEmptyUrl(raw.eventsUrl, "/api/events");
     const helloUrl = nonEmptyUrl(raw.helloUrl, "/api/tv-hello");
     const heartbeatUrl = nonEmptyUrl(raw.heartbeatUrl, "/api/tv-heartbeat");
@@ -51,9 +603,13 @@
     const heartbeatIntervalMs = positiveMs(raw.heartbeatIntervalMs, 6e4);
     return {
       mode,
+      siteUrl,
       statusUrl,
       configUrl,
       layoutUrl,
+      contentUrl,
+      contentDefaultUrl,
+      tournamentUrl,
       eventsUrl,
       helloUrl,
       heartbeatUrl,
@@ -61,6 +617,212 @@
       pollIntervalMs,
       configPollIntervalMs,
       heartbeatIntervalMs
+    };
+  }
+
+  // src/effects/seasonalCanvas.ts
+  var MAX_PARTICLES = 54;
+  var FPS_THRESHOLD = 30;
+  var WARMUP_MS = 1500;
+  var LOW_FPS_WINDOWS_TO_STOP = 2;
+  function createSeasonalEffect(canvas) {
+    let theme = "none";
+    let rafId = null;
+    let running = false;
+    let disabledByFps = false;
+    let width = 0;
+    let height = 0;
+    let startMs = 0;
+    let lastFrameMs = 0;
+    let fpsWindowStart = 0;
+    let fpsFrames = 0;
+    let lowFpsWindows = 0;
+    let particles = [];
+    const ctx = canvas && typeof canvas.getContext === "function" ? (() => {
+      try {
+        return canvas.getContext("2d");
+      } catch {
+        return null;
+      }
+    })() : null;
+    const mq = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    const isReducedMotion = () => Boolean(mq?.matches);
+    const clearCanvas = () => {
+      if (canvas) canvas.hidden = true;
+      if (ctx && width > 0 && height > 0) {
+        ctx.clearRect(0, 0, width, height);
+      }
+    };
+    const syncSize = () => {
+      if (!canvas || typeof window === "undefined") return;
+      const w = Math.max(1, Number(window.innerWidth) || 1920);
+      const h = Math.max(1, Number(window.innerHeight) || 1080);
+      if (w !== width || h !== height) {
+        width = w;
+        height = h;
+        canvas.width = w;
+        canvas.height = h;
+      }
+    };
+    const seedParticles = (nextTheme) => {
+      particles = [];
+      if (nextTheme === "none") return;
+      syncSize();
+      const count = Math.min(MAX_PARTICLES, Math.max(24, Math.round(width * height / 48e3)));
+      for (let i = 0; i < count; i++) {
+        if (nextTheme === "snow") {
+          particles.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            r: 1.8 + Math.random() * 3.4,
+            vy: 28 + Math.random() * 44,
+            vx: -10 + Math.random() * 20,
+            phase: Math.random() * Math.PI * 2,
+            alpha: 0.35 + Math.random() * 0.5,
+            kind: "flake"
+          });
+        } else {
+          const isBat = i % 5 === 0;
+          particles.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            r: isBat ? 7 + Math.random() * 5 : 2 + Math.random() * 3,
+            vy: isBat ? -(14 + Math.random() * 18) : -(24 + Math.random() * 36),
+            vx: isBat ? i % 2 === 0 ? 28 : -28 : -8 + Math.random() * 16,
+            phase: Math.random() * Math.PI * 2,
+            alpha: isBat ? 0.45 : 0.4 + Math.random() * 0.45,
+            kind: isBat ? "bat" : "ember"
+          });
+        }
+      }
+    };
+    const drawBat = (c, p) => {
+      const flap = Math.sin(p.phase * 4) * 0.35;
+      c.save();
+      c.translate(p.x, p.y);
+      c.fillStyle = `rgba(18, 12, 28, ${p.alpha})`;
+      c.strokeStyle = `rgba(255, 138, 43, ${p.alpha * 0.7})`;
+      c.lineWidth = 1.2;
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.quadraticCurveTo(-p.r, -p.r * (0.7 + flap), -p.r * 1.9, p.r * 0.15);
+      c.quadraticCurveTo(-p.r * 0.8, p.r * 0.5, 0, p.r * 0.35);
+      c.quadraticCurveTo(p.r * 0.8, p.r * 0.5, p.r * 1.9, p.r * 0.15);
+      c.quadraticCurveTo(p.r, -p.r * (0.7 + flap), 0, 0);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.restore();
+    };
+    const stopLoop = () => {
+      running = false;
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      clearCanvas();
+    };
+    const tick = (now) => {
+      if (!running || !ctx || !canvas) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        lastFrameMs = now;
+        fpsWindowStart = now;
+        fpsFrames = 0;
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = Math.min(0.1, Math.max(1e-3, (now - lastFrameMs) / 1e3));
+      lastFrameMs = now;
+      if (now - startMs > WARMUP_MS) {
+        fpsFrames++;
+        const elapsed = now - fpsWindowStart;
+        if (elapsed >= 1e3) {
+          const fps = fpsFrames * 1e3 / elapsed;
+          fpsWindowStart = now;
+          fpsFrames = 0;
+          if (fps < FPS_THRESHOLD) {
+            lowFpsWindows++;
+            if (lowFpsWindows >= LOW_FPS_WINDOWS_TO_STOP) {
+              disabledByFps = true;
+              stopLoop();
+              return;
+            }
+          } else {
+            lowFpsWindows = 0;
+          }
+        }
+      } else {
+        fpsWindowStart = now;
+        fpsFrames = 0;
+      }
+      ctx.clearRect(0, 0, width, height);
+      for (const p of particles) {
+        p.phase += dt * 1.8;
+        p.x += (p.vx + Math.sin(p.phase) * 14) * dt;
+        p.y += p.vy * dt;
+        if (p.vy > 0 && p.y > height + 16) {
+          p.y = -12;
+          p.x = Math.random() * width;
+        } else if (p.vy < 0 && p.y < -20) {
+          p.y = height + 14;
+          p.x = Math.random() * width;
+        }
+        if (p.x < -24) p.x = width + 20;
+        if (p.x > width + 24) p.x = -20;
+        if (p.kind === "flake") {
+          ctx.fillStyle = `rgba(235, 245, 255, ${p.alpha})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.kind === "ember") {
+          ctx.fillStyle = `rgba(255, 136, 44, ${p.alpha})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          drawBat(ctx, p);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    const evaluateState = () => {
+      if (theme === "none" || isReducedMotion() || disabledByFps || !canvas || !ctx || typeof requestAnimationFrame !== "function") {
+        stopLoop();
+        return;
+      }
+      if (!running) {
+        canvas.hidden = false;
+        seedParticles(theme);
+        running = true;
+        const perfNow = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+        startMs = perfNow;
+        lastFrameMs = perfNow;
+        fpsWindowStart = perfNow;
+        fpsFrames = 0;
+        lowFpsWindows = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    const onMotionChange = () => evaluateState();
+    const onResize = () => syncSize();
+    if (mq && typeof mq.addEventListener === "function") mq.addEventListener("change", onMotionChange);
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("resize", onResize);
+    return {
+      setTheme(nextTheme) {
+        const normalized = nextTheme === "snow" || nextTheme === "halloween" ? nextTheme : "none";
+        if (normalized === theme && (running || normalized === "none" || isReducedMotion() || disabledByFps)) {
+          return;
+        }
+        theme = normalized;
+        disabledByFps = false;
+        stopLoop();
+        evaluateState();
+      },
+      destroy() {
+        stopLoop();
+        if (mq && typeof mq.removeEventListener === "function") mq.removeEventListener("change", onMotionChange);
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") window.removeEventListener("resize", onResize);
+      }
     };
   }
 
@@ -84,8 +846,17 @@
       state: {
         free: { pl: "Wolny", uk: "\u0412\u0456\u043B\u044C\u043D\u0438\u0439", en: "Free", ru: "\u0421\u0432\u043E\u0431\u043E\u0434\u0435\u043D" },
         busy: { pl: "Zaj\u0119ty", uk: "\u0417\u0430\u0439\u043D\u044F\u0442\u0438\u0439", en: "Busy", ru: "\u0417\u0430\u043D\u044F\u0442" },
+        reserved: { pl: "Zarezerwowane", uk: "\u0417\u0430\u0431\u0440\u043E\u043D\u044C\u043E\u0432\u0430\u043D\u043E", en: "Reserved", ru: "\u0417\u0430\u0431\u0440\u043E\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043E" },
         maintenance: { pl: "Serwis", uk: "\u0421\u0435\u0440\u0432\u0456\u0441", en: "Maintenance", ru: "\u0421\u0435\u0440\u0432\u0438\u0441" },
         offline: { pl: "Wy\u0142\u0105czony", uk: "\u0412\u0438\u043C\u043A\u043D\u0435\u043D\u043E", en: "Off", ru: "\u0412\u044B\u043A\u043B\u044E\u0447\u0435\u043D" }
+      },
+      since: {
+        reserved: {
+          pl: "zarezerwowane od {time}",
+          uk: "\u0437\u0430\u0431\u0440\u043E\u043D\u044C\u043E\u0432\u0430\u043D\u043E \u0437 {time}",
+          en: "reserved from {time}",
+          ru: "\u0437\u0430\u0431\u0440\u043E\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043E \u0441 {time}"
+        }
       },
       updated: {
         pl: "Stan na {time}",
@@ -134,6 +905,188 @@
           uk: "\u041F\u0456\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043D\u044F\u2026",
           en: "Connecting\u2026",
           ru: "\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435\u2026"
+        }
+      },
+      scenes: {
+        pricesTitle: {
+          pl: "Strefy i pakiety",
+          uk: "\u0426\u0456\u043D\u0438 \u0437\u043E\u043D \u0456 \u043F\u0430\u043A\u0435\u0442\u0438",
+          en: "Zones & Packages",
+          ru: "\u0426\u0435\u043D\u044B \u0437\u043E\u043D \u0438 \u043F\u0430\u043A\u0435\u0442\u044B"
+        },
+        activeNow: {
+          pl: "Teraz obowi\u0105zuje: {tariff}",
+          uk: "\u0417\u0430\u0440\u0430\u0437 \u0434\u0456\u0454: {tariff}",
+          en: "Active tariff: {tariff}",
+          ru: "\u0421\u0435\u0439\u0447\u0430\u0441 \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u0435\u0442: {tariff}"
+        },
+        weekdayTariff: {
+          pl: "Pn \u2013 Czw (dni robocze)",
+          uk: "\u041F\u043D \u2013 \u0427\u0442 (\u0431\u0443\u0434\u043D\u0456)",
+          en: "Mon \u2013 Thu (weekday)",
+          ru: "\u041F\u043D \u2013 \u0427\u0442 (\u0431\u0443\u0434\u043D\u0438)"
+        },
+        weekendTariff: {
+          pl: "Pt \u2013 Nd (weekend)",
+          uk: "\u041F\u0442 \u2013 \u041D\u0434 (\u0432\u0438\u0445\u0456\u0434\u043D\u0456)",
+          en: "Fri \u2013 Sun (weekend)",
+          ru: "\u041F\u0442 \u2013 \u0412\u0441 (\u0432\u044B\u0445\u043E\u0434\u043D\u044B\u0435)"
+        },
+        packagesTitle: {
+          pl: "Pakiety",
+          uk: "\u041F\u0430\u043A\u0435\u0442\u0438",
+          en: "Packages",
+          ru: "\u041F\u0430\u043A\u0435\u0442\u044B"
+        },
+        perHour: {
+          pl: "z\u0142/godz.",
+          uk: "z\u0142/\u0433\u043E\u0434",
+          en: "z\u0142/h",
+          ru: "z\u0142/\u0447"
+        },
+        liveStreamTitle: {
+          pl: "Transmisja na \u017Cywo",
+          uk: "\u041F\u0440\u044F\u043C\u0430 \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0456\u044F",
+          en: "Live Stream",
+          ru: "\u041F\u0440\u044F\u043C\u0430\u044F \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0438\u044F"
+        },
+        noActiveStream: {
+          pl: "Brak aktywnej transmisji. Podaj adres Twitch lub YouTube w opcjach sceny.",
+          uk: "\u0417\u0430\u0440\u0430\u0437 \u043D\u0435\u043C\u0430\u0454 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0457 \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0456\u0457. \u0412\u043A\u0430\u0436\u0456\u0442\u044C Twitch \u0430\u0431\u043E YouTube URL \u0443 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F\u0445 \u0441\u0446\u0435\u043D\u0438.",
+          en: "No active stream right now. Configure a Twitch or YouTube URL in scene options.",
+          ru: "\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0442\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0438\u0438. \u0423\u043A\u0430\u0436\u0438\u0442\u0435 Twitch \u0438\u043B\u0438 YouTube URL \u0432 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445 \u0441\u0446\u0435\u043D\u044B."
+        },
+        twitchSiteOnly: {
+          pl: "Transmisja Twitch jest dost\u0119pna tylko na stronie klubu.",
+          uk: "\u0422\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0456\u044F Twitch \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430 \u043B\u0438\u0448\u0435 \u043D\u0430 \u0441\u0430\u0439\u0442\u0456 \u043A\u043B\u0443\u0431\u0443.",
+          en: "Twitch stream is available on the club website.",
+          ru: "\u0422\u0440\u0430\u043D\u0441\u043B\u044F\u0446\u0438\u044F Twitch \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430 \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 \u0441\u0430\u0439\u0442\u0435 \u043A\u043B\u0443\u0431\u0430."
+        },
+        announcementTitle: {
+          pl: "Og\u0142oszenie klubu",
+          uk: "\u041E\u0433\u043E\u043B\u043E\u0448\u0435\u043D\u043D\u044F \u043A\u043B\u0443\u0431\u0443",
+          en: "Club Announcement",
+          ru: "\u041E\u0431\u044A\u044F\u0432\u043B\u0435\u043D\u0438\u0435 \u043A\u043B\u0443\u0431\u0430"
+        },
+        nightMode: {
+          pl: "Tryb nocny",
+          uk: "\u041D\u0456\u0447\u043D\u0438\u0439 \u0440\u0435\u0436\u0438\u043C",
+          en: "Night Mode",
+          ru: "\u041D\u043E\u0447\u043D\u043E\u0439 \u0440\u0435\u0436\u0438\u043C"
+        },
+        freePcsLabel: {
+          pl: "Wolne PC",
+          uk: "\u0412\u0456\u043B\u044C\u043D\u0456 \u041F\u041A",
+          en: "Free PCs",
+          ru: "\u0421\u0432\u043E\u0431\u043E\u0434\u043D\u044B\u0435 \u041F\u041A"
+        },
+        noPromoSlides: {
+          pl: "Brak aktywnych slajd\xF3w promocyjnych",
+          uk: "\u041D\u0435\u043C\u0430\u0454 \u0430\u043A\u0442\u0438\u0432\u043D\u0438\u0445 \u043F\u0440\u043E\u043C\u043E-\u0441\u043B\u0430\u0439\u0434\u0456\u0432",
+          en: "No active promo slides",
+          ru: "\u041D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u0445 \u043F\u0440\u043E\u043C\u043E-\u0441\u043B\u0430\u0439\u0434\u043E\u0432"
+        },
+        live: { pl: "NA \u017BYWO", uk: "\u041D\u0410\u0416\u0418\u0412\u041E", en: "LIVE", ru: "\u0412 \u042D\u0424\u0418\u0420\u0415" },
+        severity: {
+          info: { pl: "Info", uk: "\u0406\u043D\u0444\u043E", en: "Info", ru: "\u0418\u043D\u0444\u043E" },
+          warn: { pl: "Uwaga", uk: "\u0423\u0432\u0430\u0433\u0430", en: "Warning", ru: "\u0412\u043D\u0438\u043C\u0430\u043D\u0438\u0435" },
+          urgent: { pl: "Pilne", uk: "\u0422\u0435\u0440\u043C\u0456\u043D\u043E\u0432\u043E", en: "Urgent", ru: "\u0421\u0440\u043E\u0447\u043D\u043E" }
+        },
+        emergencyBadge: {
+          pl: "PILNE OG\u0141OSZENIE",
+          uk: "\u0422\u0415\u0420\u041C\u0406\u041D\u041E\u0412\u0415 \u041E\u0413\u041E\u041B\u041E\u0428\u0415\u041D\u041D\u042F",
+          en: "URGENT NOTICE",
+          ru: "\u0421\u0420\u041E\u0427\u041D\u041E\u0415 \u041E\u0411\u042A\u042F\u0412\u041B\u0415\u041D\u0418\u0415"
+        },
+        untilTime: {
+          pl: "do {time}",
+          uk: "\u0434\u043E {time}",
+          en: "until {time}",
+          ru: "\u0434\u043E {time}"
+        },
+        tournamentTitle: {
+          pl: "Turniej",
+          uk: "\u0422\u0443\u0440\u043D\u0456\u0440",
+          en: "Tournament",
+          ru: "\u0422\u0443\u0440\u043D\u0438\u0440"
+        },
+        tournamentNextMatch: {
+          pl: "Nast\u0119pny mecz",
+          uk: "\u041D\u0430\u0441\u0442\u0443\u043F\u043D\u0438\u0439 \u043C\u0430\u0442\u0447",
+          en: "Next match",
+          ru: "\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043C\u0430\u0442\u0447"
+        },
+        tournamentLiveBadge: {
+          pl: "NA \u017BYWO",
+          uk: "\u0412 \u0415\u0424\u0406\u0420\u0406",
+          en: "LIVE",
+          ru: "\u0412 \u042D\u0424\u0418\u0420\u0415"
+        },
+        tournamentStandings: {
+          pl: "Tabela wynik\xF3w",
+          uk: "\u0422\u0443\u0440\u043D\u0456\u0440\u043D\u0430 \u0442\u0430\u0431\u043B\u0438\u0446\u044F",
+          en: "Standings",
+          ru: "\u0422\u0443\u0440\u043D\u0438\u0440\u043D\u0430\u044F \u0442\u0430\u0431\u043B\u0438\u0446\u0430"
+        },
+        tournamentBracket: {
+          pl: "Drabinka turniejowa",
+          uk: "\u0422\u0443\u0440\u043D\u0456\u0440\u043D\u0430 \u0441\u0456\u0442\u043A\u0430",
+          en: "Tournament Bracket",
+          ru: "\u0422\u0443\u0440\u043D\u0438\u0440\u043D\u0430\u044F \u0441\u0435\u0442\u043A\u0430"
+        },
+        tournamentRound: {
+          pl: "Runda {n}",
+          uk: "\u0420\u0430\u0443\u043D\u0434 {n}",
+          en: "Round {n}",
+          ru: "\u0420\u0430\u0443\u043D\u0434 {n}"
+        },
+        tournamentFinal: {
+          pl: "Fina\u0142",
+          uk: "\u0424\u0456\u043D\u0430\u043B",
+          en: "Final",
+          ru: "\u0424\u0438\u043D\u0430\u043B"
+        },
+        tournamentSemifinal: {
+          pl: "1/2 fina\u0142u",
+          uk: "1/2 \u0444\u0456\u043D\u0430\u043B\u0443",
+          en: "Semifinals",
+          ru: "1/2 \u0444\u0438\u043D\u0430\u043B\u0430"
+        },
+        tournamentQuarterfinal: {
+          pl: "1/4 fina\u0142u",
+          uk: "1/4 \u0444\u0456\u043D\u0430\u043B\u0443",
+          en: "Quarterfinals",
+          ru: "1/4 \u0444\u0438\u043D\u0430\u043B\u0430"
+        },
+        tournamentRoundOf16: {
+          pl: "1/8 fina\u0142u",
+          uk: "1/8 \u0444\u0456\u043D\u0430\u043B\u0443",
+          en: "Round of 16",
+          ru: "1/8 \u0444\u0438\u043D\u0430\u043B\u0430"
+        },
+        tournamentPcs: {
+          pl: "Stanowiska",
+          uk: "\u0406\u0433\u0440\u043E\u0432\u0456 \u041F\u041A",
+          en: "PCs",
+          ru: "\u0418\u0433\u0440\u043E\u0432\u044B\u0435 \u041F\u041A"
+        },
+        tournamentTbd: {
+          pl: "TBD",
+          uk: "\u041E\u0447\u0456\u043A\u0443\u0454\u0442\u044C\u0441\u044F",
+          en: "TBD",
+          ru: "\u041E\u0436\u0438\u0434\u0430\u0435\u0442\u0441\u044F"
+        },
+        tournamentPts: {
+          pl: "Pkt",
+          uk: "\u041E\u0447\u043A\u0438",
+          en: "Pts",
+          ru: "\u041E\u0447\u043A\u0438"
+        },
+        tournamentNoActive: {
+          pl: "Brak aktywnego turnieju",
+          uk: "\u041D\u0430\u0440\u0430\u0437\u0456 \u043D\u0435\u043C\u0430\u0454 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0433\u043E \u0442\u0443\u0440\u043D\u0456\u0440\u0443",
+          en: "No active tournament right now",
+          ru: "\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0433\u043E \u0442\u0443\u0440\u043D\u0438\u0440\u0430"
         }
       }
     }
@@ -213,6 +1166,28 @@
         return { hour: d.getHours(), minute: d.getMinutes() };
       }
     };
+    const clubDayAndMinute = () => {
+      try {
+        const parts = new Intl.DateTimeFormat("en-US", {
+          weekday: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+          timeZone
+        }).formatToParts(/* @__PURE__ */ new Date());
+        const wk = parts.find((p) => p.type === "weekday")?.value ?? "";
+        const dayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+        const hm = clubHourMinute();
+        return {
+          day: dayMap[wk] ?? (/* @__PURE__ */ new Date()).getDay(),
+          hour: hm.hour,
+          minute: hm.minute
+        };
+      } catch {
+        const d = /* @__PURE__ */ new Date();
+        return { day: d.getDay(), hour: d.getHours(), minute: d.getMinutes() };
+      }
+    };
     const setLangFromConfig = (raw) => {
       if (urlForcedLang || !raw) return false;
       const nextLang = normalizeLangCode(raw);
@@ -227,7 +1202,8 @@
       t,
       zoneTitle,
       formatClubTime,
-      clubHourMinute
+      clubHourMinute,
+      clubDayAndMinute
     };
   }
 
@@ -240,7 +1216,7 @@
   function normState(state) {
     const s = String(state || "").toLowerCase();
     if (s === "occupied") return "busy";
-    if (s === "free" || s === "busy" || s === "maintenance" || s === "offline") return s;
+    if (s === "free" || s === "busy" || s === "reserved" || s === "maintenance" || s === "offline") return s;
     return "offline";
   }
   function extractNum(pc) {
@@ -582,72 +1558,1278 @@
     };
   }
 
-  // ../protocol/src/warsawTime.ts
-  var WARSAW_TIMEZONE = "Europe/Warsaw";
-  var CTRL_RE = /[\u0000-\u001f\u007f]/g;
-  var CLUB_TIME_ZONE = WARSAW_TIMEZONE;
-  var NAIVE_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/;
-  var clubTzFormatter = null;
-  function clubTzOffsetMs(utcMs) {
-    if (!clubTzFormatter) {
-      clubTzFormatter = new Intl.DateTimeFormat("en-US", {
-        timeZone: CLUB_TIME_ZONE,
-        hourCycle: "h23",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit"
-      });
+  // src/scenes/mediaHelpers.ts
+  var SAFE_RASTER_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
+  var SAFE_LAN_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+  var SAFE_RASTER_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
+  var SAFE_LAN_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png|svg|mp4|webm)$/i;
+  var SAFE_MEDIA_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png|mp4|webm)$/i;
+  var SAFE_MEDIA_IMG_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png)$/i;
+  var SAFE_BG_LOCAL_ASSET_RE = /^(?:\/tv-assets\/[a-f0-9]{16}|\/media\/[a-f0-9]{16,64}|(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+)\.(?:webp|jpg|jpeg|png)$/i;
+  var HEX_COLOR_RE2 = /^#[0-9a-fA-F]{6}$/;
+  function safeImgSrc(src, kioskCfg) {
+    if (typeof src !== "string") return "";
+    const trimmed = src.trim();
+    if (kioskCfg.mode === "lan") {
+      return SAFE_LAN_DATA_RE.test(trimmed) || SAFE_LAN_LOCAL_RE.test(trimmed) || SAFE_MEDIA_RE.test(trimmed) ? trimmed : "";
     }
-    const p = {};
-    for (const part of clubTzFormatter.formatToParts(new Date(utcMs))) p[part.type] = part.value;
-    const wallMs = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
-    return wallMs - (utcMs - (utcMs % 1e3 + 1e3) % 1e3);
+    return SAFE_RASTER_DATA_RE.test(trimmed) || SAFE_RASTER_LOCAL_RE.test(trimmed) || SAFE_MEDIA_RE.test(trimmed) ? trimmed : "";
   }
-  function parseNaiveClubDateTime(s) {
-    const m = NAIVE_DATE_TIME_RE.exec(s);
-    if (!m) return null;
-    const [y, mo, d, h = 0, mi = 0, sec = 0] = m.slice(1, 7).map((x) => x === void 0 ? 0 : Number(x));
-    const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
-    if (h > 23 || mi > 59 || sec > 59) return null;
-    const wall = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
-    const check = new Date(wall);
-    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
-    const first = wall - clubTzOffsetMs(wall);
-    return wall - clubTzOffsetMs(first);
+  function safeCardBgSrc(src) {
+    if (typeof src !== "string") return "";
+    const trimmed = src.trim();
+    if (!trimmed || trimmed.includes("..")) return "";
+    return SAFE_RASTER_DATA_RE.test(trimmed) || SAFE_BG_LOCAL_ASSET_RE.test(trimmed) || SAFE_MEDIA_IMG_RE.test(trimmed) ? trimmed : "";
   }
-  function sanitizeTimestamp(v) {
-    if (v === null || v === void 0 || v === "") return null;
-    if (typeof v === "number") {
-      return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
+  function qrCardScope(c) {
+    const raw = typeof c.scope === "string" ? c.scope.trim().toLowerCase() : "";
+    if (raw === "lan" || raw === "public" || raw === "both") return raw;
+    return isWifiQrText(c.qrText) || looksLikeWifiLabel(c.label, c.sublabel) ? "lan" : "both";
+  }
+  function isCardForScreen(c, mode) {
+    if (!c || typeof c !== "object" || c.enabled === false) return false;
+    const scope = qrCardScope(c);
+    if (mode === "lan") return scope !== "public";
+    return scope !== "lan" && !isWifiQrText(c.qrText) && !isWifiQrText(c.label) && !isWifiQrText(c.sublabel);
+  }
+  function resolveQrSrc(card, kioskCfg, screenId, qrApi) {
+    if (card.qrSource === "upload") {
+      return safeImgSrc(card.qrImageDataUrl, kioskCfg);
     }
-    if (typeof v === "string") {
-      const s = v.replace(CTRL_RE, "").trim().slice(0, 64);
-      if (!s) return null;
-      if (NAIVE_DATE_TIME_RE.test(s)) {
-        const local = parseNaiveClubDateTime(s);
-        return local === null ? null : new Date(local).toISOString();
+    if (card.qrText) {
+      const rawText = String(card.qrText);
+      const targetText = isWifiQrText(rawText) ? rawText : appendTvQrUtm(rawText, screenId, kioskCfg.siteUrl);
+      if (qrApi && typeof qrApi.toDataUrl === "function") {
+        try {
+          return qrApi.toDataUrl(targetText);
+        } catch {
+          return "";
+        }
       }
-      const ms = Date.parse(s);
-      if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+      if (kioskCfg.mode === "lan") {
+        return `${kioskCfg.qrUrl}?text=${encodeURIComponent(targetText)}`;
+      }
+    }
+    return "";
+  }
+  function filterActiveSlides(rawSlides, kioskCfg, filterTag, nowMs = Date.now(), tz = "Europe/Warsaw") {
+    const tag = filterTag ? filterTag.trim().toLowerCase() : "";
+    return (Array.isArray(rawSlides) ? rawSlides : []).filter((s) => {
+      if (!s || s.enabled === false || !safeImgSrc(s.imageDataUrl, kioskCfg)) return false;
+      if (!isSlideActiveAt(s, nowMs, tz)) return false;
+      if (!tag) return true;
+      const tags = Array.isArray(s.tags) ? s.tags.map((t) => String(t).trim().toLowerCase()) : [];
+      return tags.includes(tag);
+    });
+  }
+  function slideSignature(slides, extra = "") {
+    const refSig = (v) => {
+      const s = typeof v === "string" ? v : "";
+      return s.length <= 48 ? s : `${s.length}:${s.slice(0, 24)}:${s.slice(-16)}`;
+    };
+    return JSON.stringify({
+      extra,
+      slides: slides.map(
+        (s) => `${s.id}:${s.enabled}:${s.mode}:${s.title}:${s.subtitle}:${s.durationSec}:${s.focusX ?? 50}:${s.focusY ?? 50}:${s.zoom ?? 1}:${(s.tags || []).join(",")}:${refSig(s.imageDataUrl)}:${s.startAt ?? ""}:${s.endAt ?? ""}:${(s.days || []).join(",")}:${s.timeFrom ?? ""}:${s.timeTo ?? ""}`
+      )
+    });
+  }
+  function computeZoneGroups(status, mapRenderer, i18n) {
+    if (!status || !Array.isArray(status.pcs) || !status.pcs.length) {
+      return [
+        { key: "Standard", label: i18n.zoneTitle("Standard"), free: 0, total: 20, stream: false },
+        { key: "Streamer", label: i18n.zoneTitle("Streamer"), free: 0, total: 2, stream: true }
+      ];
+    }
+    const groups = [];
+    for (const raw of status.pcs) {
+      if (!raw || typeof raw !== "object") continue;
+      const state = mapRenderer.normState(raw.state);
+      const key = raw.zone || "";
+      let group = groups.find((g) => g.key === key);
+      if (!group) {
+        group = {
+          key,
+          label: i18n.zoneTitle(key) || i18n.ui("availability.otherZone"),
+          free: 0,
+          total: 0,
+          stream: /stream/i.test(key)
+        };
+        groups.push(group);
+      }
+      group.total += 1;
+      if (state === "free") group.free += 1;
+    }
+    return groups;
+  }
+  function resolveClubStreamEmbedUrl(rawUrl, parentHost, muted) {
+    const resolved = resolveStreamEmbedUrl(rawUrl, parentHost, muted);
+    return resolved ? { provider: resolved.provider, embedUrl: resolved.embedUrl } : null;
+  }
+  function isWeekendTariffNow(i18n) {
+    const { day, hour } = i18n.clubDayAndMinute();
+    if (day === 5 || day === 6 || day === 0) return true;
+    if (day === 1 && hour < 6) return true;
+    return false;
+  }
+  function resolveActiveTariffLabel(content, i18n) {
+    const weekend = isWeekendTariffNow(i18n);
+    const zones = Array.isArray(content?.zones) ? content.zones : [];
+    for (const z of zones) {
+      if (!z || !Array.isArray(z.rates) || z.rates.length < 2) continue;
+      const candidate = weekend ? z.rates[1] : z.rates[0];
+      if (candidate?.days) return i18n.t(candidate.days);
+    }
+    return weekend ? i18n.ui("availability.scenes.weekendTariff") : i18n.ui("availability.scenes.weekdayTariff");
+  }
+  function parseUpdatedDate(updated) {
+    if (typeof updated === "number" && Number.isFinite(updated) && updated > 0) {
+      return new Date(updated > 1e11 ? updated : updated * 1e3);
+    }
+    if (typeof updated === "string" && updated.trim()) {
+      const ms = Date.parse(updated);
+      if (!Number.isNaN(ms)) return new Date(ms);
     }
     return null;
   }
-  function sanitizeTimestampIso(v) {
-    const ts = sanitizeTimestamp(v);
-    if (ts === null) return null;
-    return typeof ts === "number" ? new Date(ts).toISOString() : ts;
+  function summarizeReservedPcs(status, mapRenderer, i18n) {
+    if (!status || !Array.isArray(status.pcs)) return { count: 0, labelText: "" };
+    const reserved = status.pcs.filter((p) => mapRenderer.normState(p?.state) === "reserved");
+    if (!reserved.length) return { count: 0, labelText: "" };
+    const parts = reserved.slice(0, 4).map((p) => {
+      const num = typeof p.pos === "number" && Number.isInteger(p.pos) ? p.pos : typeof p.id === "number" && Number.isInteger(p.id) ? p.id : String(p.id ?? p.name ?? "").replace(/^.*:/, "");
+      const fromDate = p.reservedFrom ? parseUpdatedDate(p.reservedFrom) : p.since ? parseUpdatedDate(p.since) : null;
+      const sinceTxt = fromDate ? i18n.ui("availability.since.reserved", { time: i18n.formatClubTime(fromDate) }) : "";
+      return sinceTxt ? `PC ${num} (${sinceTxt})` : `PC ${num}`;
+    });
+    const suffix = reserved.length > 4 ? ` +${reserved.length - 4}` : "";
+    return { count: reserved.length, labelText: `${parts.join(" \xB7 ")}${suffix}` };
   }
 
-  // src/slideWindow.ts
-  function isSlideInWindow(slide, nowMs) {
-    const start = sanitizeTimestampIso(slide.startAt);
-    const end = sanitizeTimestampIso(slide.endAt);
-    if (start !== null && nowMs < Date.parse(start)) return false;
-    if (end !== null && nowMs >= Date.parse(end)) return false;
-    return true;
+  // src/scenes/announcement.ts
+  function resolveAnnouncementText(raw, lang) {
+    if (typeof raw === "string") return raw.trim();
+    if (!raw || typeof raw !== "object") return "";
+    const mappedLang = lang === "uk" ? "ua" : lang;
+    const candidate = (mappedLang === "pl" ? raw.pl : mappedLang === "ua" ? raw.ua : mappedLang === "en" ? raw.en : void 0) ?? raw.pl ?? raw.ua ?? raw.en ?? "";
+    return String(candidate).trim();
+  }
+  function createAnnouncementScene() {
+    let lastSig = "";
+    return {
+      type: "announcement",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const site = state.siteCfg.site ?? {};
+        const opts = state.scene.options ?? {};
+        const overlay = state.announcement;
+        const sevRaw = overlay?.severity ?? opts.severity;
+        const sev = sevRaw === "urgent" || sevRaw === "warn" ? sevRaw : "info";
+        const overlayBody = overlay ? resolveAnnouncementText(overlay.text, state.i18n.getLang()) : "";
+        const untilMs = overlay?.until ? Date.parse(overlay.until) : NaN;
+        const untilText = Number.isFinite(untilMs) ? state.i18n.ui("availability.scenes.untilTime", { time: state.i18n.formatClubTime(new Date(untilMs)) }) : "";
+        const title = overlay ? overlayBody || state.i18n.ui("availability.scenes.announcementTitle") : opts.title?.trim() || state.scene.name || state.i18n.ui("availability.scenes.announcementTitle");
+        const body = overlay ? untilText : opts.body?.trim() || "";
+        const badgeLabel = overlay ? state.i18n.ui("availability.scenes.emergencyBadge") : sev.toUpperCase();
+        const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+        const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+        const pillsHtml = groups.map((g) => {
+          const val = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
+          return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${hasPcs && g.free > 0 ? " is-avail" : ""}"><b>${esc(g.label)}:</b> <span>${val}</span></span>`;
+        }).join("");
+        const heading = state.i18n.ui("availability.scenes.announcementTitle");
+        const sevLabel = overlay ? state.i18n.ui("availability.scenes.emergencyBadge") : state.i18n.ui(`availability.scenes.severity.${sev}`);
+        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${heading}|${sevLabel}|${sev}|${title}|${body}|${pillsHtml}`;
+        if (sig === lastSig && stage.querySelector(".tv-scene--announcement")) {
+          const clockEl = stage.querySelector(".tv-clock");
+          if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          return;
+        }
+        lastSig = sig;
+        stage.innerHTML = `
+        <div class="tv-scene tv-scene--announcement">
+          <header class="tv-top">
+            <div class="tv-brand">
+              <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
+              <div class="tv-brand__text">
+                <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
+                <h1 class="tv-brand__title">${esc(heading)}</h1>
+              </div>
+            </div>
+            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+          </header>
+
+          <main class="tv-announce-stage">
+            <div class="tv-announce-card tv-announce-card--${sev}">
+              <span class="tv-announce-badge tv-announce-badge--${sev}">${esc(sevLabel)}</span>
+              <h2 class="tv-announce-title">${esc(title)}</h2>
+              ${body ? `<p class="tv-announce-body">${esc(body)}</p>` : ""}
+            </div>
+          </main>
+
+          <footer class="tv-bottom">
+            <div class="tv-zones">${pillsHtml}</div>
+          </footer>
+        </div>`;
+      },
+      destroy() {
+        lastSig = "";
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/mapOnly.ts
+  function createMapOnlyScene() {
+    let lastSig = "";
+    return {
+      type: "map_only",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const site = state.siteCfg.site ?? {};
+        const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+        const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+        const byNum = state.status ? state.mapRenderer.indexPcs(state.status.pcs) : /* @__PURE__ */ new Map();
+        const updatedDate = state.status ? parseUpdatedDate(state.status.updated) : null;
+        const updatedText = updatedDate ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updatedDate) }) : state.i18n.ui("availability.tv.loading");
+        let kpiHtml = "";
+        if (state.scene.options?.largeCounters) {
+          let freeCount = 0;
+          let busyCount = 0;
+          if (hasPcs && state.status) {
+            for (const pc of state.status.pcs) {
+              const st = state.mapRenderer.normState(pc.state);
+              if (st === "free") freeCount++;
+              else if (st === "busy") busyCount++;
+            }
+          }
+          kpiHtml = `
+          <div class="tv-kpi-row">
+            <span class="tv-kpi tv-kpi--free"><b>${hasPcs ? esc(freeCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.free"))}</small></span>
+            <span class="tv-kpi tv-kpi--busy"><b>${hasPcs ? esc(busyCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.busy"))}</small></span>
+          </div>`;
+        }
+        const zoneCardsHtml = groups.map((g) => {
+          const val = hasPcs ? `${esc(g.free)}` : "\u2014";
+          const tot = `/ ${esc(g.total)}`;
+          const cls = `tv-maponly-card${g.stream ? " tv-maponly-card--stream" : ""}${hasPcs && g.free > 0 ? " is-avail" : ""}`;
+          return `
+            <div class="${cls}">
+              <div class="tv-maponly-card__name">${esc(g.label)}</div>
+              <div class="tv-maponly-card__nums"><strong>${val}</strong><span>${tot}</span></div>
+            </div>`;
+        }).join("");
+        const svgHtml = state.mapReady ? state.mapRenderer.renderSvg(byNum, {
+          interactive: false,
+          svgClass: "tv-map__svg",
+          labels: state.mapLabels
+        }) : "";
+        const reservedSummary = summarizeReservedPcs(state.status, state.mapRenderer, state.i18n);
+        const legendItems = [
+          { cls: "free", label: state.i18n.ui("availability.state.free") },
+          { cls: "busy", label: state.i18n.ui("availability.state.busy") },
+          ...reservedSummary.count > 0 ? [{ cls: "reserved", label: state.i18n.ui("availability.state.reserved") }] : [],
+          { cls: "maint", label: state.i18n.ui("availability.state.maintenance") },
+          { cls: "off", label: state.i18n.ui("availability.state.offline") }
+        ];
+        const legendHtml = `${legendItems.map(
+          (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
+        ).join("")}${reservedSummary.labelText ? `<span class="tv-reserved-note">${esc(reservedSummary.labelText)}</span>` : ""}`;
+        const titleText = state.i18n.ui("availability.tv.title");
+        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${titleText}|${kpiHtml}|${zoneCardsHtml}|${svgHtml}|${legendHtml}`;
+        if (sig === lastSig && stage.querySelector(".tv-scene--map-only")) {
+          const clockEl = stage.querySelector(".tv-clock");
+          if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          const updEl = stage.querySelector(".tv-updated");
+          if (updEl) updEl.textContent = updatedText;
+          return;
+        }
+        lastSig = sig;
+        stage.innerHTML = `
+        <div class="tv-scene tv-scene--map-only">
+          <header class="tv-top">
+            <div class="tv-brand">
+              <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
+              <div class="tv-brand__text">
+                <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
+                <h1 class="tv-brand__title">${esc(titleText)}</h1>
+              </div>
+            </div>
+            <div class="tv-maponly-cards">${kpiHtml}${zoneCardsHtml}</div>
+            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+          </header>
+          <main class="tv-stage tv-stage--full" aria-live="polite">${svgHtml}</main>
+          <footer class="tv-bottom">
+            <div class="tv-legend">${legendHtml}</div>
+            <div class="tv-meta"><span class="tv-updated">${esc(updatedText)}</span></div>
+          </footer>
+        </div>`;
+      },
+      destroy() {
+        lastSig = "";
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/carousel.ts
+  var VIDEO_EXT_RE = /\.(?:mp4|webm)$/i;
+  function isVideoSrc(src) {
+    return VIDEO_EXT_RE.test(src);
+  }
+  function buildSlidesHtml(slides, kioskCfg, opts = {}) {
+    const singleLoop = opts.singleLoopVideo !== false && slides.length <= 1;
+    const includeScrim = opts.includeScrimText !== false;
+    const titleCls = opts.largeText ? "tv-slide__title tv-slide__title--lg" : "tv-slide__title";
+    const subCls = opts.largeText ? "tv-slide__sub tv-slide__sub--lg" : "tv-slide__sub";
+    return slides.map((s, i) => {
+      const imgSrc = safeImgSrc(s.imageDataUrl, kioskCfg);
+      const isVideo = isVideoSrc(imgSrc);
+      const withText = includeScrim && s.mode === "with_text" && (s.title || s.subtitle);
+      const videoAttrs = singleLoop ? 'autoplay loop muted playsinline preload="auto"' : 'muted playsinline preload="auto"';
+      return `
+        <div class="tv-slide${i === 0 ? " is-active" : ""}">
+          ${isVideo ? `<video class="tv-slide__img" src="${esc(imgSrc)}" ${videoAttrs}></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`}
+          ${withText ? `<div class="tv-slide__scrim">
+                  ${s.title ? `<h2 class="${titleCls}">${esc(s.title)}</h2>` : ""}
+                  ${s.subtitle ? `<p class="${subCls}">${esc(s.subtitle)}</p>` : ""}
+                </div>` : ""}
+        </div>`;
+    }).join("");
+  }
+  function applySlideCrop(container, slides) {
+    if (!container || typeof container.querySelectorAll !== "function") return;
+    const mediaNodes = container.querySelectorAll(".tv-slide__img");
+    if (!mediaNodes || !mediaNodes.length) return;
+    for (let i = 0; i < mediaNodes.length && i < slides.length; i++) {
+      const mediaEl = mediaNodes[i];
+      const s = slides[i];
+      if (!mediaEl || !mediaEl.style || !s) continue;
+      const fx = typeof s.focusX === "number" && Number.isFinite(s.focusX) ? Math.min(100, Math.max(0, s.focusX)) : 50;
+      const fy = typeof s.focusY === "number" && Number.isFinite(s.focusY) ? Math.min(100, Math.max(0, s.focusY)) : 50;
+      const zoom = typeof s.zoom === "number" && Number.isFinite(s.zoom) ? Math.min(2, Math.max(1, s.zoom)) : 1;
+      mediaEl.style.objectPosition = `${fx}% ${fy}%`;
+      mediaEl.style.transformOrigin = `${fx}% ${fy}%`;
+      mediaEl.style.transform = zoom > 1 ? `scale(${zoom})` : "";
+    }
+  }
+  function createSlideCarousel(getContainer) {
+    let timer = null;
+    let cleanupVideo = null;
+    let activeSlides = [];
+    let defaultDuration = 8;
+    const stop = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (cleanupVideo) {
+        cleanupVideo();
+        cleanupVideo = null;
+      }
+    };
+    const setBarProgress = (container, durationSec, animate) => {
+      const bar = container.querySelector?.(".tv-slide__bar");
+      if (!bar || !bar.style) return;
+      bar.style.transition = "none";
+      bar.style.width = "0%";
+      void bar.offsetWidth;
+      if (animate && durationSec > 0) {
+        bar.style.transition = `width ${durationSec}s linear`;
+        bar.style.width = "100%";
+      } else {
+        bar.style.width = "100%";
+      }
+    };
+    const showAt = (idx) => {
+      stop();
+      const container = getContainer();
+      if (!container || !activeSlides.length) return;
+      const activeIdx = (idx % activeSlides.length + activeSlides.length) % activeSlides.length;
+      container.querySelectorAll?.(".tv-slide").forEach((el2, i) => el2.classList?.toggle("is-active", i === activeIdx));
+      container.querySelectorAll?.(".tv-slide__dot").forEach((el2, i) => el2.classList?.toggle("is-active", i === activeIdx));
+      const slideNodes = container.querySelectorAll?.(".tv-slide") ?? [];
+      for (let i = 0; i < slideNodes.length; i++) {
+        if (i === activeIdx) continue;
+        const otherVid = slideNodes[i]?.querySelector?.("video");
+        if (otherVid && typeof otherVid.pause === "function") {
+          try {
+            otherVid.pause();
+          } catch {
+          }
+        }
+      }
+      const activeSlideEl = slideNodes[activeIdx];
+      const videoEl = activeSlideEl?.querySelector?.("video");
+      const current = activeSlides[activeIdx];
+      const fallbackSec = Math.min(30, Math.max(5, Number(current?.durationSec) || defaultDuration));
+      if (videoEl) {
+        try {
+          videoEl.loop = activeSlides.length <= 1;
+          videoEl.muted = true;
+          if (Number.isFinite(videoEl.currentTime)) videoEl.currentTime = 0;
+        } catch {
+        }
+        if (activeSlides.length > 1) {
+          let finished = false;
+          const advanceOnce = () => {
+            if (finished) return;
+            finished = true;
+            showAt(activeIdx + 1);
+          };
+          const applyVideoBar = () => {
+            const d = Number(videoEl.duration);
+            if (Number.isFinite(d) && d > 0) {
+              setBarProgress(container, d, true);
+              if (timer !== null) clearTimeout(timer);
+              timer = setTimeout(advanceOnce, Math.ceil(d * 1e3) + 1e3);
+            } else {
+              setBarProgress(container, fallbackSec, true);
+            }
+          };
+          const onEnded = () => advanceOnce();
+          const onError = () => advanceOnce();
+          const onMeta = () => applyVideoBar();
+          videoEl.addEventListener?.("ended", onEnded);
+          videoEl.addEventListener?.("error", onError);
+          videoEl.addEventListener?.("loadedmetadata", onMeta);
+          cleanupVideo = () => {
+            videoEl.removeEventListener?.("ended", onEnded);
+            videoEl.removeEventListener?.("error", onError);
+            videoEl.removeEventListener?.("loadedmetadata", onMeta);
+          };
+          applyVideoBar();
+          if (timer === null) {
+            timer = setTimeout(advanceOnce, 12e4);
+          }
+        } else {
+          setBarProgress(container, fallbackSec, false);
+        }
+        if (typeof videoEl.play === "function") {
+          try {
+            const p = videoEl.play();
+            if (p && typeof p.catch === "function") {
+              void p.catch(() => void 0);
+            }
+          } catch {
+          }
+        }
+        return;
+      }
+      setBarProgress(container, fallbackSec, activeSlides.length > 1);
+      if (activeSlides.length > 1) {
+        timer = setTimeout(() => showAt(activeIdx + 1), fallbackSec * 1e3);
+      }
+    };
+    return {
+      start(slides, defaultSec) {
+        activeSlides = slides;
+        defaultDuration = defaultSec;
+        showAt(0);
+      },
+      stop
+    };
+  }
+
+  // src/scenes/mapPromo.ts
+  function createMapPromoScene() {
+    let lastRightSig = "";
+    let lastLegendHtml = "";
+    let lastZonesHtml = "";
+    let lastMapSvgHtml = "";
+    const carousel = createSlideCarousel(() => document.getElementById("tvBanners"));
+    return {
+      type: "map_promo",
+      render(state) {
+        const rootEl = document.getElementById("tvRoot");
+        const logoEl = document.getElementById("tvLogo");
+        const brandEl = document.getElementById("tvBrand");
+        const titleEl = document.getElementById("tvTitle");
+        const zonesEl = document.getElementById("tvZones");
+        const mapEl = document.getElementById("tvMap");
+        const legendEl = document.getElementById("tvLegend");
+        const clockEl = document.getElementById("tvClock");
+        const updatedEl = document.getElementById("tvUpdated");
+        const rightEl = document.getElementById("tvRight");
+        const bannersEl = document.getElementById("tvBanners");
+        const qrRowEl = document.getElementById("tvQrRow");
+        const site = state.siteCfg.site ?? {};
+        if (logoEl && site.logo) logoEl.src = site.logo;
+        if (brandEl) brandEl.textContent = site.name || "VADE";
+        if (titleEl) titleEl.textContent = state.i18n.ui("availability.tv.title");
+        if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+        const reservedSummary = summarizeReservedPcs(state.status, state.mapRenderer, state.i18n);
+        if (legendEl) {
+          const legendItems = [
+            { cls: "free", label: state.i18n.ui("availability.state.free") },
+            { cls: "busy", label: state.i18n.ui("availability.state.busy") },
+            ...reservedSummary.count > 0 ? [{ cls: "reserved", label: state.i18n.ui("availability.state.reserved") }] : [],
+            { cls: "maint", label: state.i18n.ui("availability.state.maintenance") },
+            { cls: "off", label: state.i18n.ui("availability.state.offline") }
+          ];
+          const keysHtml = legendItems.map(
+            (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
+          ).join("");
+          const resNoteHtml = reservedSummary.labelText ? `<span class="tv-reserved-note">${esc(reservedSummary.labelText)}</span>` : "";
+          const nextLegendHtml = `${keysHtml}${resNoteHtml}`;
+          if (nextLegendHtml !== lastLegendHtml) {
+            lastLegendHtml = nextLegendHtml;
+            legendEl.innerHTML = nextLegendHtml;
+          }
+        }
+        if (zonesEl) {
+          const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+          const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+          const zonePillsHtml = groups.map((g) => {
+            const countText = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
+            const availCls = hasPcs && g.free > 0 ? " is-avail" : "";
+            return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${availCls}"><b>${esc(g.label)}:</b> <span>${countText}</span></span>`;
+          }).join("");
+          let nextZonesHtml = zonePillsHtml;
+          if (state.scene.options?.largeCounters) {
+            let freeCount = 0;
+            let busyCount = 0;
+            if (hasPcs && state.status) {
+              for (const pc of state.status.pcs) {
+                const st = state.mapRenderer.normState(pc.state);
+                if (st === "free") freeCount++;
+                else if (st === "busy") busyCount++;
+              }
+            }
+            const kpiHtml = `
+            <div class="tv-kpi-row">
+              <span class="tv-kpi tv-kpi--free"><b>${hasPcs ? esc(freeCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.free"))}</small></span>
+              <span class="tv-kpi tv-kpi--busy"><b>${hasPcs ? esc(busyCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.busy"))}</small></span>
+            </div>`;
+            nextZonesHtml = `${kpiHtml}${zonePillsHtml}`;
+          }
+          if (nextZonesHtml !== lastZonesHtml) {
+            lastZonesHtml = nextZonesHtml;
+            zonesEl.innerHTML = nextZonesHtml;
+          }
+        }
+        if (mapEl && state.mapReady) {
+          const byNum = state.status ? state.mapRenderer.indexPcs(state.status.pcs) : /* @__PURE__ */ new Map();
+          const nextMapSvg = state.mapRenderer.renderSvg(byNum, {
+            interactive: false,
+            svgClass: "tv-map__svg",
+            labels: state.mapLabels
+          });
+          if (nextMapSvg !== lastMapSvgHtml) {
+            lastMapSvgHtml = nextMapSvg;
+            mapEl.innerHTML = nextMapSvg;
+          }
+        }
+        if (updatedEl) {
+          const updatedDate = state.status ? parseUpdatedDate(state.status.updated) : null;
+          updatedEl.textContent = updatedDate ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updatedDate) }) : state.i18n.ui("availability.tv.loading");
+        }
+        if (!rootEl || !rightEl || !bannersEl || !qrRowEl) return;
+        const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, void 0, state.now.getTime(), state.timeZone);
+        const cardsWithQr = [];
+        for (const c of Array.isArray(state.cfg.qrCards) ? state.cfg.qrCards : []) {
+          if (!isCardForScreen(c, state.kioskCfg.mode)) continue;
+          const qrSrc = resolveQrSrc(c, state.kioskCfg, state.screenId, state.qrApi);
+          if (!qrSrc) continue;
+          cardsWithQr.push({ card: c, qrSrc });
+          if (cardsWithQr.length >= 4) break;
+        }
+        const refSig = (v) => {
+          const s = typeof v === "string" ? v : "";
+          return s.length <= 48 ? s : `${s.length}:${s.slice(0, 24)}:${s.slice(-16)}`;
+        };
+        const cardsSig = cardsWithQr.map(
+          ({ card: c }) => `${c.id}:${c.enabled}:${c.scope || "both"}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${c.accentColor || ""}:${refSig(c.qrImageDataUrl)}:${refSig(c.bgImageDataUrl)}`
+        ).join("|");
+        const sig = `${state.scene.id}:${state.screenId}:${state.kioskCfg.siteUrl}:${state.cfg.lang}:${state.cfg.defaultSlideDurationSec}:${Boolean(state.scene.options?.largeCounters)}:${slideSignature(slides, cardsSig)}`;
+        if (sig === lastRightSig) return;
+        lastRightSig = sig;
+        carousel.stop();
+        if (!slides.length && !cardsWithQr.length) {
+          rightEl.hidden = true;
+          rootEl.classList.add("tv--map-only");
+          bannersEl.innerHTML = "";
+          qrRowEl.innerHTML = "";
+          return;
+        }
+        rootEl.classList.remove("tv--map-only");
+        rightEl.hidden = false;
+        if (slides.length) {
+          const slidesHtml = buildSlidesHtml(slides, state.kioskCfg);
+          const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
+          bannersEl.innerHTML = `${slidesHtml}${dotsHtml}<div class="tv-slide__bar-track"><div class="tv-slide__bar"></div></div>`;
+          applySlideCrop(bannersEl, slides);
+          const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
+          carousel.start(slides, defaultSec);
+        } else {
+          bannersEl.innerHTML = `
+          <div class="tv-promo-fallback">
+            <img src="${esc(site.logo || "assets/logo.svg")}" alt="">
+            <div class="tv-promo-fallback__name">${esc(site.name || "VADE")}</div>
+            <div class="tv-promo-fallback__tag">${esc(state.i18n.t(site.tagline))}</div>
+          </div>`;
+        }
+        if (cardsWithQr.length) {
+          qrRowEl.hidden = false;
+          qrRowEl.style.setProperty("--qr-cols", String(cardsWithQr.length));
+          const cardMeta = cardsWithQr.map(({ card, qrSrc }) => {
+            const bgImg = card.bgType === "image" ? safeCardBgSrc(card.bgImageDataUrl) : "";
+            const rawBg = String(card.bgColor || "").trim();
+            const bgColor = HEX_COLOR_RE2.test(rawBg) ? rawBg : "#161b26";
+            const rawAccent = String(card.accentColor || "").trim();
+            const accentColor = HEX_COLOR_RE2.test(rawAccent) ? rawAccent : bgColor;
+            return { card, qrSrc, bgImg, bgColor, accentColor };
+          });
+          qrRowEl.innerHTML = cardMeta.map(
+            ({ card, qrSrc, bgImg }) => `
+              <div class="tv-qr-card${bgImg ? " tv-qr-card--has-bg" : ""}">
+                <div class="tv-qr-card__box">
+                  ${qrSrc ? `<img src="${esc(qrSrc)}" alt="${esc(card.label || "QR")}">` : ""}
+                </div>
+                <div class="tv-qr-card__text">
+                  <div class="tv-qr-card__label">${esc(card.label || "")}</div>
+                  ${card.sublabel ? `<div class="tv-qr-card__sub">${esc(card.sublabel)}</div>` : ""}
+                </div>
+              </div>`
+          ).join("");
+          qrRowEl.querySelectorAll(".tv-qr-card").forEach((node, idx) => {
+            const meta = cardMeta[idx];
+            const el2 = node;
+            if (!meta) return;
+            el2.style.setProperty("--tv-accent", meta.accentColor);
+            el2.style.backgroundColor = meta.bgColor;
+            if (meta.accentColor !== "#161b26") el2.style.borderColor = meta.accentColor;
+            if (meta.bgImg) el2.style.backgroundImage = `url("${meta.bgImg}")`;
+          });
+        } else {
+          qrRowEl.hidden = true;
+          qrRowEl.innerHTML = "";
+        }
+      },
+      destroy() {
+        carousel.stop();
+        lastRightSig = "";
+        lastLegendHtml = "";
+        lastZonesHtml = "";
+        lastMapSvgHtml = "";
+      }
+    };
+  }
+
+  // src/scenes/night.ts
+  function createNightScene() {
+    let lastSlidesSig = "";
+    const carousel = createSlideCarousel(() => document.getElementById("tvSceneStage"));
+    return {
+      type: "night",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const tag = state.scene.options?.slideTag?.trim() || "night";
+        const rawDim = Number(state.scene.options?.dimOpacity);
+        const dimOpacity = Number.isFinite(rawDim) ? Math.min(0.9, Math.max(0, rawDim)) : 0.58;
+        const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, tag, state.now.getTime(), state.timeZone);
+        const sig = `${state.scene.id}:${tag}:${state.cfg.defaultSlideDurationSec}:${slideSignature(slides)}`;
+        const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+        const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+        const zonesHtml = groups.map((g) => {
+          const count = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
+          return `<span class="tv-night__pill"><b>${esc(g.label)}:</b> ${count}</span>`;
+        }).join("");
+        if (sig === lastSlidesSig && stage.querySelector(".tv-scene--night")) {
+          const sceneEl2 = stage.querySelector(".tv-scene--night");
+          if (sceneEl2) sceneEl2.style.setProperty("--night-dim", String(dimOpacity));
+          const clockEl = stage.querySelector(".tv-night__clock");
+          if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          const zonesBox = stage.querySelector(".tv-night__zones");
+          if (zonesBox) zonesBox.innerHTML = zonesHtml;
+          return;
+        }
+        lastSlidesSig = sig;
+        carousel.stop();
+        const slidesHtml = slides.length ? buildSlidesHtml(slides, state.kioskCfg, { includeScrimText: false }) : "";
+        const site = state.siteCfg.site ?? {};
+        stage.innerHTML = `
+        <div class="tv-scene tv-scene--night">
+          ${slides.length ? `<div class="tv-night__bg">${slidesHtml}</div>` : ""}
+          <div class="tv-night__veil" aria-hidden="true"></div>
+          <div class="tv-night__content">
+            <div class="tv-night__card">
+              <div class="tv-night__eyebrow">${esc(site.name || "VADE")} \xB7 ${esc(state.i18n.ui("availability.scenes.nightMode"))}</div>
+              <div class="tv-night__clock">${esc(state.i18n.formatClubTime(state.now))}</div>
+              <div class="tv-night__zones">${zonesHtml}</div>
+            </div>
+          </div>
+        </div>`;
+        applySlideCrop(stage, slides);
+        const sceneEl = stage.querySelector(".tv-scene--night");
+        if (sceneEl) sceneEl.style.setProperty("--night-dim", String(dimOpacity));
+        if (slides.length) {
+          const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
+          carousel.start(slides, defaultSec);
+        }
+      },
+      destroy() {
+        carousel.stop();
+        lastSlidesSig = "";
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/prices.ts
+  function isObj(v) {
+    return v !== null && typeof v === "object" && !Array.isArray(v);
+  }
+  function priceText(v) {
+    if (typeof v === "number") return Number.isFinite(v) ? String(Math.round(v * 100) / 100) : "";
+    if (typeof v === "string") return v.trim().slice(0, 16);
+    return "";
+  }
+  function clip(text, max) {
+    return text.length > max ? `${text.slice(0, max - 1)}\u2026` : text;
+  }
+  function createPricesScene() {
+    let lastSig = "";
+    return {
+      type: "prices",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const site = state.siteCfg.site ?? {};
+        const content = state.siteContent;
+        const zones = (Array.isArray(content?.zones) ? content.zones : []).filter(isObj);
+        const packages = state.scene.options?.showPackages === false ? [] : (Array.isArray(content?.packages) ? content.packages : []).filter(isObj);
+        const tx = (v, max = 80) => clip(state.i18n.t(v), max);
+        const weekendNow = isWeekendTariffNow(state.i18n);
+        const activeTariffLabel = clip(resolveActiveTariffLabel(content, state.i18n), 40);
+        const activeBadgeText = state.i18n.ui("availability.scenes.activeNow", { tariff: activeTariffLabel });
+        const perHourLabel = state.i18n.ui("availability.scenes.perHour");
+        const zonesHtml = zones.slice(0, 6).map((z) => {
+          const zName = tx(z.name, 40);
+          const badge = z.badge ? tx(z.badge, 24) : "";
+          const unit = z.unit ? tx(z.unit, 16) : perHourLabel;
+          const rates = (Array.isArray(z.rates) ? z.rates : []).filter(isObj).slice(0, 4);
+          let ratesHtml = "";
+          if (rates.length) {
+            ratesHtml = rates.map((r, idx) => {
+              const isActive = rates.length >= 2 ? weekendNow ? idx === 1 : idx === 0 : true;
+              return `
+                  <div class="tv-price-rate${isActive ? " is-active-rate" : ""}">
+                    <div class="tv-price-rate__days">
+                      <strong>${esc(tx(r.days, 40))}</strong>
+                      ${r.hours ? `<span>${esc(tx(r.hours, 60))}</span>` : ""}
+                    </div>
+                    <div class="tv-price-rate__val">${esc(priceText(r.price))} <small>${esc(unit)}</small></div>
+                  </div>`;
+            }).join("");
+          } else if (priceText(z.price)) {
+            ratesHtml = `
+              <div class="tv-price-rate is-active-rate">
+                <div class="tv-price-rate__days"><strong>${esc(zName)}</strong></div>
+                <div class="tv-price-rate__val">${esc(priceText(z.price))} <small>${esc(unit)}</small></div>
+              </div>`;
+          }
+          const specsHtml = (Array.isArray(z.specs) ? z.specs : []).slice(0, 4).map((sp) => `<span class="tv-price-spec">${esc(tx(sp, 40))}</span>`).join("");
+          return `
+            <article class="tv-price-card${z.featured ? " is-featured" : ""}">
+              <div class="tv-price-card__head">
+                <h2 class="tv-price-card__title">${esc(zName)}</h2>
+                ${badge ? `<span class="tv-price-badge">${esc(badge)}</span>` : ""}
+              </div>
+              <div class="tv-price-card__rates">${ratesHtml}</div>
+              ${specsHtml ? `<div class="tv-price-card__specs">${specsHtml}</div>` : ""}
+            </article>`;
+        }).join("");
+        const packagesHtml = packages.length ? `
+          <section class="tv-packages-section">
+            <h3 class="tv-packages-title">${esc(state.i18n.ui("availability.scenes.packagesTitle"))}</h3>
+            <div class="tv-packages-grid">
+              ${packages.slice(0, 4).map((p) => {
+          const unit = p.unit ? tx(p.unit, 16) : "z\u0142";
+          const details = [tx(p.details), tx(p.hours), tx(p.bonus)].filter(Boolean).join(" \xB7 ");
+          return `
+                    <div class="tv-package-card">
+                      <div class="tv-package-card__top">
+                        <strong>${esc(tx(p.name, 40))}</strong>
+                        <span class="tv-package-card__price">${esc(priceText(p.price))} ${esc(unit)}</span>
+                      </div>
+                      ${details ? `<div class="tv-package-card__meta">${esc(details)}</div>` : ""}
+                    </div>`;
+        }).join("")}
+            </div>
+          </section>` : "";
+        const titleText = state.i18n.ui("availability.scenes.pricesTitle");
+        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${titleText}|${activeBadgeText}|${zonesHtml}|${packagesHtml}`;
+        if (sig === lastSig && stage.querySelector(".tv-scene--prices")) {
+          const clockEl = stage.querySelector(".tv-clock");
+          if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          return;
+        }
+        lastSig = sig;
+        stage.innerHTML = `
+        <div class="tv-scene tv-scene--prices">
+          <header class="tv-top">
+            <div class="tv-brand">
+              <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="54" height="54">
+              <div class="tv-brand__text">
+                <span class="tv-brand__name">${esc(site.name || "VADE")}</span>
+                <h1 class="tv-brand__title">${esc(titleText)}</h1>
+              </div>
+            </div>
+            <div class="tv-active-tariff-pill">${esc(activeBadgeText)}</div>
+            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+          </header>
+          <main class="tv-prices-main">
+            <div class="tv-prices-grid">${zonesHtml}</div>
+            ${packagesHtml}
+          </main>
+        </div>`;
+      },
+      destroy() {
+        lastSig = "";
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/promoFull.ts
+  function createPromoFullScene() {
+    let lastSig = "";
+    const carousel = createSlideCarousel(() => document.getElementById("tvSceneStage"));
+    return {
+      type: "promo_full",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const showClock = state.scene.options?.showClock !== false;
+        const clockEl = stage.querySelector(".tv-promofull__clock");
+        const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, void 0, state.now.getTime(), state.timeZone);
+        const sig = `${state.scene.id}:${showClock}:${state.cfg.defaultSlideDurationSec}:${state.cfg.lang}:${slideSignature(slides)}`;
+        if (sig === lastSig) {
+          if (clockEl && showClock) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          return;
+        }
+        lastSig = sig;
+        carousel.stop();
+        const site = state.siteCfg.site ?? {};
+        const cornerHud = showClock ? `<div class="tv-promofull__hud">
+             <span class="tv-promofull__brand">${esc(site.name || "VADE")}</span>
+             <span class="tv-promofull__clock">${esc(state.i18n.formatClubTime(state.now))}</span>
+           </div>` : "";
+        if (slides.length) {
+          const slidesHtml = buildSlidesHtml(slides, state.kioskCfg, { largeText: true });
+          const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
+          stage.innerHTML = `
+          <div class="tv-scene tv-scene--promo-full">
+            <div class="tv-promofull__frame">
+              ${slidesHtml}
+              ${dotsHtml}
+              <div class="tv-slide__bar-track"><div class="tv-slide__bar"></div></div>
+              ${cornerHud}
+            </div>
+          </div>`;
+          applySlideCrop(stage, slides);
+          const defaultSec = Math.min(30, Math.max(5, Number(state.cfg.defaultSlideDurationSec) || 8));
+          carousel.start(slides, defaultSec);
+        } else {
+          stage.innerHTML = `
+          <div class="tv-scene tv-scene--promo-full">
+            <div class="tv-promofull__frame">
+              <div class="tv-promo-fallback">
+                <img src="${esc(site.logo || "assets/logo.svg")}" alt="">
+                <div class="tv-promo-fallback__name">${esc(site.name || "VADE")}</div>
+                <div class="tv-promo-fallback__tag">${esc(state.i18n.ui("availability.scenes.noPromoSlides"))}</div>
+              </div>
+              ${cornerHud}
+            </div>
+          </div>`;
+        }
+      },
+      destroy() {
+        carousel.stop();
+        lastSig = "";
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/stream.ts
+  function activeSiteStreamUrl(state) {
+    const live = state.siteContent?.liveStream;
+    if (!live || typeof live !== "object" || live.active !== true || typeof live.url !== "string") return "";
+    if (live.autoOffAt != null && live.autoOffAt !== "") {
+      const off = typeof live.autoOffAt === "number" ? live.autoOffAt : Date.parse(String(live.autoOffAt));
+      if (Number.isFinite(off) && off <= state.now.getTime()) return "";
+    }
+    return live.url;
+  }
+  function createStreamScene() {
+    let renderedEmbedUrl = "";
+    const buildHudHtml = (state) => {
+      const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
+      const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
+      const pills = groups.map((g) => {
+        const val = hasPcs ? `${esc(g.free)}/${esc(g.total)}` : `\u2014/${esc(g.total)}`;
+        return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${hasPcs && g.free > 0 ? " is-avail" : ""}"><b>${esc(g.label)}:</b> <span>${val}</span></span>`;
+      }).join("");
+      return `
+      <div class="tv-stream__hud-left">
+        <span class="tv-stream__live-badge">${esc(state.i18n.ui("availability.scenes.live"))}</span>
+        <span class="tv-stream__hud-title">${esc(state.scene.name || state.i18n.ui("availability.scenes.liveStreamTitle"))}</span>
+      </div>
+      <div class="tv-stream__hud-zones">${pills}</div>
+      <div class="tv-clock tv-clock--sm">${esc(state.i18n.formatClubTime(state.now))}</div>`;
+    };
+    return {
+      type: "stream",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const rawUrl = (state.scene.options?.streamUrl || activeSiteStreamUrl(state) || "").trim();
+        const parentHost = typeof location !== "undefined" && location.hostname ? location.hostname : "localhost";
+        const muted = state.scene.options?.muted !== false;
+        const embed = resolveClubStreamEmbedUrl(rawUrl, parentHost, muted);
+        const twitchBlockedInLan = Boolean(embed && embed.provider === "twitch" && state.kioskCfg.mode === "lan");
+        const activeEmbed = twitchBlockedInLan ? null : embed;
+        const nextUrl = activeEmbed ? activeEmbed.embedUrl : "";
+        if (nextUrl && nextUrl === renderedEmbedUrl && stage.querySelector("iframe.tv-stream__frame")) {
+          const hudEl = stage.querySelector("#tvStreamHud");
+          if (hudEl) hudEl.innerHTML = buildHudHtml(state);
+          return;
+        }
+        renderedEmbedUrl = nextUrl;
+        const site = state.siteCfg.site ?? {};
+        if (activeEmbed) {
+          stage.innerHTML = `
+          <div class="tv-scene tv-scene--stream">
+            <div class="tv-stream__viewport">
+              <iframe
+                class="tv-stream__frame"
+                src="${esc(activeEmbed.embedUrl)}"
+                title="${esc(state.scene.name || state.i18n.ui("availability.scenes.liveStreamTitle"))}"
+                allow="autoplay; fullscreen; picture-in-picture"
+                sandbox="allow-scripts allow-same-origin allow-presentation"
+                allowfullscreen
+                referrerpolicy="strict-origin-when-cross-origin"
+              ></iframe>
+              <div class="tv-stream__hud" id="tvStreamHud">${buildHudHtml(state)}</div>
+            </div>
+          </div>`;
+        } else {
+          const emptyMsg = twitchBlockedInLan ? state.i18n.ui("availability.scenes.twitchSiteOnly") : state.i18n.ui("availability.scenes.noActiveStream");
+          stage.innerHTML = `
+          <div class="tv-scene tv-scene--stream">
+            <div class="tv-stream__empty">
+              <img class="tv-brand__logo" src="${esc(site.logo || "assets/logo.svg")}" alt="" width="72" height="72">
+              <h2 class="tv-stream__empty-title">${esc(state.i18n.ui("availability.scenes.liveStreamTitle"))}</h2>
+              <p class="tv-stream__empty-desc">${esc(emptyMsg)}</p>
+            </div>
+            <div class="tv-stream__hud" id="tvStreamHud">${buildHudHtml(state)}</div>
+          </div>`;
+        }
+      },
+      destroy() {
+        renderedEmbedUrl = "";
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.innerHTML = "";
+      }
+    };
+  }
+
+  // src/scenes/tournament.ts
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== void 0) node.textContent = text;
+    return node;
+  }
+  function roundTitle(round, roundsTotal, state) {
+    const remaining = roundsTotal - round;
+    if (remaining === 0) return state.i18n.ui("availability.scenes.tournamentFinal");
+    if (remaining === 1) return state.i18n.ui("availability.scenes.tournamentSemifinal");
+    if (remaining === 2) return state.i18n.ui("availability.scenes.tournamentQuarterfinal");
+    if (remaining === 3) return state.i18n.ui("availability.scenes.tournamentRoundOf16");
+    return state.i18n.ui("availability.scenes.tournamentRound", { n: round });
+  }
+  function displayTeam(name, state) {
+    if (!name) return state.i18n.ui("availability.scenes.tournamentTbd");
+    if (name === BYE_PARTICIPANT) return "BYE";
+    return name;
+  }
+  function renderMatchCard(m, state) {
+    const card = el(
+      "div",
+      `tv-trn-match${m.status === "live" ? " tv-trn-match--live" : ""}${m.status === "done" ? " tv-trn-match--done" : ""}`
+    );
+    card.dataset.matchId = m.id;
+    const meta = el("div", "tv-trn-match__meta");
+    if (m.status === "live") {
+      meta.appendChild(el("span", "tv-trn-match__live", state.i18n.ui("availability.scenes.tournamentLiveBadge")));
+    }
+    if (m.pcIds && m.pcIds.length > 0) {
+      meta.appendChild(el("span", "tv-trn-match__pcs", `PC ${m.pcIds.join(", ")}`));
+    }
+    if (meta.childElementCount > 0) card.appendChild(meta);
+    const mkRow = (team, score, isWin) => {
+      const row = el("div", `tv-trn-team${isWin ? " tv-trn-team--win" : ""}${team === BYE_PARTICIPANT ? " tv-trn-team--bye" : ""}`);
+      row.appendChild(el("span", "tv-trn-team__name", displayTeam(team, state)));
+      row.appendChild(el("span", "tv-trn-team__score", score !== void 0 ? String(score) : "\u2013"));
+      return row;
+    };
+    card.appendChild(mkRow(m.teamA, m.scoreA, Boolean(m.winner && m.winner === m.teamA)));
+    card.appendChild(mkRow(m.teamB, m.scoreB, Boolean(m.winner && m.winner === m.teamB)));
+    return card;
+  }
+  function renderBracket(t, state) {
+    const rounds = /* @__PURE__ */ new Map();
+    let maxRound = 0;
+    for (const m of t.matches) {
+      const r = Math.max(1, Number(m.round) || 1);
+      if (r > maxRound) maxRound = r;
+      const list = rounds.get(r) ?? [];
+      list.push(m);
+      rounds.set(r, list);
+    }
+    const size = resolveBracketSize(Math.max(t.participants.length, (rounds.get(1)?.length ?? 0) * 2));
+    const roundsTotal = Math.max(maxRound, Math.round(Math.log2(size)));
+    const grid = el("div", `tv-bracket tv-bracket--${size}`);
+    for (let r = 1; r <= roundsTotal; r++) {
+      const col = el("section", `tv-bracket__round tv-bracket__round--r${r}`);
+      col.appendChild(el("h3", "tv-bracket__round-title", roundTitle(r, roundsTotal, state)));
+      const listWrap = el("div", "tv-bracket__matches");
+      const list = (rounds.get(r) ?? []).slice().sort((a, b) => a.slot - b.slot);
+      for (const m of list) {
+        listWrap.appendChild(renderMatchCard(m, state));
+      }
+      col.appendChild(listWrap);
+      grid.appendChild(col);
+    }
+    return grid;
+  }
+  function renderStandingsView(t, state) {
+    const wrap = el("div", "tv-trn-table-layout");
+    const standings = computeTournamentStandings(t.participants, t.matches);
+    const tableCard = el("section", "tv-trn-panel");
+    tableCard.appendChild(el("h3", "tv-trn-panel__title", state.i18n.ui("availability.scenes.tournamentStandings")));
+    const table = el("table", "tv-standings");
+    const thead = document.createElement("thead");
+    const hRow = document.createElement("tr");
+    for (const colLabel of ["#", "", "P", "W", "D", "L", state.i18n.ui("availability.scenes.tournamentPts")]) {
+      hRow.appendChild(el("th", void 0, colLabel));
+    }
+    thead.appendChild(hRow);
+    table.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    standings.forEach((s, idx) => {
+      const tr = document.createElement("tr");
+      tr.appendChild(el("td", "tv-standings__rank", String(idx + 1)));
+      tr.appendChild(el("td", "tv-standings__name", s.participant));
+      tr.appendChild(el("td", void 0, String(s.played)));
+      tr.appendChild(el("td", void 0, String(s.wins)));
+      tr.appendChild(el("td", void 0, String(s.draws)));
+      tr.appendChild(el("td", void 0, String(s.losses)));
+      tr.appendChild(el("td", "tv-standings__pts", String(s.points)));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    tableCard.appendChild(table);
+    wrap.appendChild(tableCard);
+    const matchesCard = el("aside", "tv-trn-panel tv-trn-panel--matches");
+    matchesCard.appendChild(el("h3", "tv-trn-panel__title", state.i18n.ui("availability.scenes.tournamentBracket")));
+    const matchList = el("div", "tv-trn-match-list");
+    const ordered = t.matches.slice().sort((a, b) => {
+      const rank = (s) => s === "live" ? 0 : s === "pending" ? 1 : 2;
+      return rank(a.status) - rank(b.status) || a.round - b.round || a.slot - b.slot;
+    }).slice(0, 8);
+    for (const m of ordered) {
+      matchList.appendChild(renderMatchCard(m, state));
+    }
+    matchesCard.appendChild(matchList);
+    wrap.appendChild(matchesCard);
+    return wrap;
+  }
+  function createTournamentScene() {
+    return {
+      type: "tournament",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const site = state.siteCfg.site ?? {};
+        const tournament = state.tournament ?? state.cfg.activeTournament ?? null;
+        stage.textContent = "";
+        const root = el("div", "tv-scene tv-scene--tournament");
+        const header = el("header", "tv-top");
+        const brand = el("div", "tv-brand");
+        const logo = document.createElement("img");
+        logo.className = "tv-brand__logo";
+        logo.src = site.logo || "assets/logo.svg";
+        logo.alt = "";
+        logo.width = 54;
+        logo.height = 54;
+        brand.appendChild(logo);
+        const brandText = el("div", "tv-brand__text");
+        brandText.appendChild(el("span", "tv-brand__name", tournament?.game || site.name || "VADE"));
+        brandText.appendChild(
+          el("h1", "tv-brand__title", tournament?.name || state.i18n.ui("availability.scenes.tournamentTitle"))
+        );
+        brand.appendChild(brandText);
+        header.appendChild(brand);
+        const metaBar = el("div", "tv-trn-meta");
+        if (tournament) {
+          const startDate = parseUpdatedDate(tournament.startAt);
+          if (startDate) {
+            metaBar.appendChild(el("span", "tv-zpill", state.i18n.formatClubTime(startDate)));
+          }
+          if (tournament.pcIds.length > 0) {
+            metaBar.appendChild(
+              el(
+                "span",
+                "tv-zpill tv-zpill--reserved",
+                `${state.i18n.ui("availability.scenes.tournamentPcs")}: ${tournament.pcIds.join(", ")}`
+              )
+            );
+          }
+        }
+        header.appendChild(metaBar);
+        const clockEl = el("div", "tv-clock", state.i18n.formatClubTime(state.now));
+        clockEl.setAttribute("aria-live", "off");
+        header.appendChild(clockEl);
+        root.appendChild(header);
+        const body = el("main", "tv-trn-stage");
+        if (!tournament) {
+          const empty = el("div", "tv-trn-empty", state.i18n.ui("availability.scenes.tournamentNoActive"));
+          body.appendChild(empty);
+        } else {
+          const nextMatch = findNextTournamentMatch(tournament.matches);
+          if (nextMatch) {
+            const nextBanner = el("div", "tv-trn-next");
+            nextBanner.appendChild(
+              el(
+                "span",
+                `tv-trn-next__badge${nextMatch.status === "live" ? " is-live" : ""}`,
+                nextMatch.status === "live" ? state.i18n.ui("availability.scenes.tournamentLiveBadge") : state.i18n.ui("availability.scenes.tournamentNextMatch")
+              )
+            );
+            nextBanner.appendChild(
+              el(
+                "span",
+                "tv-trn-next__teams",
+                `${displayTeam(nextMatch.teamA, state)}  vs  ${displayTeam(nextMatch.teamB, state)}`
+              )
+            );
+            if (nextMatch.pcIds && nextMatch.pcIds.length > 0) {
+              nextBanner.appendChild(
+                el(
+                  "span",
+                  "tv-trn-next__pcs",
+                  `${state.i18n.ui("availability.scenes.tournamentPcs")}: PC ${nextMatch.pcIds.join(", ")}`
+                )
+              );
+            }
+            body.appendChild(nextBanner);
+          }
+          if (tournament.format === "table") {
+            body.appendChild(renderStandingsView(tournament, state));
+          } else {
+            body.appendChild(renderBracket(tournament, state));
+          }
+        }
+        root.appendChild(body);
+        stage.appendChild(root);
+      },
+      destroy() {
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.textContent = "";
+      }
+    };
+  }
+
+  // src/scenes/index.ts
+  var VALID_TYPES = /* @__PURE__ */ new Set([
+    "map_promo",
+    "map_only",
+    "promo_full",
+    "prices",
+    "stream",
+    "announcement",
+    "night",
+    "tournament"
+  ]);
+  function createSceneModules() {
+    return {
+      map_promo: createMapPromoScene(),
+      map_only: createMapOnlyScene(),
+      promo_full: createPromoFullScene(),
+      prices: createPricesScene(),
+      stream: createStreamScene(),
+      announcement: createAnnouncementScene(),
+      night: createNightScene(),
+      tournament: createTournamentScene()
+    };
+  }
+  function resolveActiveScene(cfg, screenId, previewSceneId = null) {
+    const rawScenes = Array.isArray(cfg.scenes) ? cfg.scenes : [];
+    const validScenes = rawScenes.filter(
+      (sc) => Boolean(sc && typeof sc.id === "string" && VALID_TYPES.has(sc.type))
+    );
+    const scenes = validScenes.length ? validScenes : [{ id: "map_promo", name: "Map + Promo", type: "map_promo" }];
+    if (previewSceneId) {
+      const byId = scenes.find((s) => s.id === previewSceneId);
+      if (byId) return byId;
+      if (VALID_TYPES.has(previewSceneId)) {
+        const byType = scenes.find((s) => s.type === previewSceneId);
+        if (byType) return byType;
+        return { id: previewSceneId, name: previewSceneId, type: previewSceneId };
+      }
+    }
+    const screens = Array.isArray(cfg.screens) ? cfg.screens : [];
+    const screenRec = screens.find((scr) => scr && scr.id === screenId);
+    if (screenRec?.sceneId) {
+      const matched = scenes.find((s) => s.id === screenRec.sceneId);
+      if (matched) return matched;
+    }
+    return scenes[0];
+  }
+
+  // src/ticker.ts
+  var lastTickerSig = "";
+  function pickTickerText(ticker, lang) {
+    if (!ticker || !ticker.enabled || !ticker.text) return "";
+    const norm = lang === "uk" ? "ua" : lang;
+    const candidate = norm === "pl" ? ticker.text.pl : norm === "ua" ? ticker.text.ua : norm === "en" ? ticker.text.en : void 0;
+    const text = (candidate || ticker.text.pl || ticker.text.ua || ticker.text.en || "").trim();
+    return text;
+  }
+  function renderTicker(el2, ticker, lang) {
+    const body = typeof document !== "undefined" ? document.body : null;
+    if (!el2) return;
+    const text = pickTickerText(ticker, lang);
+    if (!text) {
+      lastTickerSig = "";
+      el2.hidden = true;
+      el2.innerHTML = "";
+      body?.classList?.remove("has-ticker");
+      return;
+    }
+    const speed = Math.min(200, Math.max(20, Number(ticker?.speed) || 70));
+    const sig = `${speed}:${text}`;
+    el2.hidden = false;
+    body?.classList?.add("has-ticker");
+    if (sig === lastTickerSig) return;
+    lastTickerSig = sig;
+    const durationSec = Math.max(10, Math.min(90, Math.round((text.length * 14 + 900) / speed)));
+    el2.style?.setProperty("--ticker-duration", `${durationSec}s`);
+    const chunk = `<span class="tv-ticker__item">${esc(text)}</span>`;
+    const groupHtml = `${chunk}${chunk}${chunk}`;
+    el2.innerHTML = `<div class="tv-ticker__track"><div class="tv-ticker__group">${groupHtml}</div><div class="tv-ticker__group" aria-hidden="true">${groupHtml}</div></div>`;
   }
 
   // src/tv.ts
@@ -660,45 +2842,61 @@
     const site = siteCfg.site ?? {};
     const screenId = resolveScreenId(location.search);
     const heartbeatScreenId = explicitScreenId(location.search);
+    const previewSceneId = resolvePreviewSceneId(location.search);
+    const previewAt = resolvePreviewAt(location.search);
+    const clubTimeZone = typeof siteCfg.site?.timeZone === "string" && siteCfg.site.timeZone || "Europe/Warsaw";
     const i18n = createI18n(siteCfg, location.search);
     const mapRenderer = createMapRenderer(kioskCfg.layoutUrl, win.VADE_CLUB_MAP);
-    const SAFE_RASTER_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
-    const SAFE_LAN_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
-    const SAFE_RASTER_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png)$/i;
-    const SAFE_LAN_LOCAL_RE = /^\/tv-assets\/[a-f0-9]{16}\.(?:webp|jpg|jpeg|png|svg)$/i;
-    const SAFE_MEDIA_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png|mp4|webm)$/i;
-    const SAFE_MEDIA_IMG_RE = /^\/media\/[a-f0-9]{16,64}\.(?:webp|jpg|png)$/i;
-    const SAFE_BG_LOCAL_ASSET_RE = /^(?:\/tv-assets\/[a-f0-9]{16}|\/media\/[a-f0-9]{16,64}|(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+)\.(?:webp|jpg|jpeg|png)$/i;
-    const HEX_COLOR_RE2 = /^#[0-9a-fA-F]{6}$/;
-    const INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
-    const WIFI_LABEL_RE = /wi-?fi|wlan|has[lł]o|пароль|password/i;
-    const INVISIBLE_OR_SPACE_RE = /[\s\u0000-\u0020\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+    const sceneModules = createSceneModules();
     const theme = siteCfg.theme ?? {};
     const rootStyle = document.documentElement.style;
     if (theme.accent) rootStyle.setProperty("--accent", theme.accent);
     if (theme.accentDeep) rootStyle.setProperty("--accent-deep", theme.accentDeep);
     if (theme.accent2) rootStyle.setProperty("--accent-2", theme.accent2);
     const rootEl = document.getElementById("tvRoot");
-    const logoEl = document.getElementById("tvLogo");
-    const brandEl = document.getElementById("tvBrand");
-    const titleEl = document.getElementById("tvTitle");
-    const zonesEl = document.getElementById("tvZones");
-    const mapEl = document.getElementById("tvMap");
-    const legendEl = document.getElementById("tvLegend");
-    const clockEl = document.getElementById("tvClock");
+    const stageEl = document.getElementById("tvSceneStage");
+    const tickerEl = document.getElementById("tvTicker");
+    const seasonalCanvasEl = document.getElementById("tvSeasonalCanvas");
+    const seasonalEffect = createSeasonalEffect(seasonalCanvasEl);
     const reconnectEl = document.getElementById("tvReconnect");
     const reconnectTextEl = document.getElementById("tvReconnectText");
-    const updatedEl = document.getElementById("tvUpdated");
-    const rightEl = document.getElementById("tvRight");
-    const bannersEl = document.getElementById("tvBanners");
-    const qrRowEl = document.getElementById("tvQrRow");
     const identifyEl = document.getElementById("tvIdentify");
     const identifyIdEl = document.getElementById("tvIdentifyId");
     const identifyMetaEl = document.getElementById("tvIdentifyMeta");
     let mapLabels = {};
     let lastData = null;
-    let lastTvConfig = null;
+    let lastTvConfig = {
+      schemaVersion: 3,
+      updatedAt: 0,
+      slides: [],
+      qrCards: [],
+      scenes: [{ id: "map_promo", name: "Map + Promo", type: "map_promo" }],
+      screens: []
+    };
+    let lastSiteContent = null;
+    let lastTournament = null;
+    let sseAnnouncement = void 0;
+    let announceExpiryTimer = null;
+    let activeSceneType = null;
+    let mapLayoutSettled = false;
     let identifyTimer = null;
+    function applyStaticLocaleTexts() {
+      document.documentElement.lang = i18n.getLang();
+      if (reconnectTextEl) reconnectTextEl.textContent = i18n.ui("availability.tv.reconnecting");
+      document.title = `${site.fullName || site.name || "VADE"} \u2014 ${i18n.ui("availability.tv.title")}`;
+      mapLabels = {
+        entrance: i18n.ui("availability.map.entrance"),
+        admin: i18n.ui("availability.map.admin"),
+        wc: i18n.ui("availability.map.wc"),
+        exit: i18n.ui("availability.map.exit"),
+        bar: i18n.ui("availability.map.bar"),
+        lounge: i18n.ui("availability.map.lounge"),
+        console: i18n.ui("availability.map.console"),
+        regular: i18n.ui("availability.map.regular"),
+        stream: i18n.ui("availability.map.stream"),
+        mapAria: i18n.ui("availability.map.label")
+      };
+    }
     function getScreenDimensions() {
       const scr = win.screen;
       const rawW = Number(win.innerWidth || scr?.width || 0);
@@ -714,7 +2912,7 @@
       }
       identifyIdEl.textContent = screenId;
       if (identifyMetaEl) {
-        const configuredName = explicitName.trim() || (Array.isArray(lastTvConfig?.screens) ? lastTvConfig.screens.find((s) => s && s.id === screenId)?.name || "" : "");
+        const configuredName = explicitName.trim() || (Array.isArray(lastTvConfig.screens) ? lastTvConfig.screens.find((s) => s && s.id === screenId)?.name || "" : "");
         const { width, height } = getScreenDimensions();
         const resLabel = width > 0 && height > 0 ? `${width}\xD7${height}` : "";
         identifyMetaEl.textContent = [configuredName, resLabel].filter(Boolean).join(" \xB7 ");
@@ -726,327 +2924,120 @@
         if (identifyEl) identifyEl.hidden = true;
       }, ms);
     }
-    function applyStaticLocaleTexts() {
-      document.documentElement.lang = i18n.getLang();
-      if (logoEl && site.logo) logoEl.src = site.logo;
-      if (brandEl) brandEl.textContent = site.name || "VADE";
-      if (titleEl) titleEl.textContent = i18n.ui("availability.tv.title");
-      if (reconnectTextEl) reconnectTextEl.textContent = i18n.ui("availability.tv.reconnecting");
-      document.title = `${site.fullName || site.name || "VADE"} \u2014 ${i18n.ui("availability.tv.title")}`;
-      if (legendEl) {
-        legendEl.innerHTML = [
-          { cls: "free", label: i18n.ui("availability.state.free") },
-          { cls: "busy", label: i18n.ui("availability.state.busy") },
-          { cls: "maint", label: i18n.ui("availability.state.maintenance") },
-          { cls: "off", label: i18n.ui("availability.state.offline") }
-        ].map(
-          (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
-        ).join("");
-      }
-      mapLabels = {
-        entrance: i18n.ui("availability.map.entrance"),
-        admin: i18n.ui("availability.map.admin"),
-        wc: i18n.ui("availability.map.wc"),
-        exit: i18n.ui("availability.map.exit"),
-        bar: i18n.ui("availability.map.bar"),
-        lounge: i18n.ui("availability.map.lounge"),
-        console: i18n.ui("availability.map.console"),
-        regular: i18n.ui("availability.map.regular"),
-        stream: i18n.ui("availability.map.stream"),
-        mapAria: i18n.ui("availability.map.label")
-      };
+    function triggerEnterTransition(el2) {
+      if (!el2 || !el2.classList) return;
+      el2.classList.remove("tv-scene-enter");
+      void el2.offsetWidth;
+      el2.classList.add("tv-scene-enter");
     }
-    function updateClock() {
-      if (clockEl) clockEl.textContent = i18n.formatClubTime(/* @__PURE__ */ new Date());
-    }
-    function parseUpdatedDate(updated) {
-      if (typeof updated === "number" && Number.isFinite(updated) && updated > 0) {
-        return new Date(updated > 1e11 ? updated : updated * 1e3);
+    function scheduleAnnouncementExpiry(ann, nowMs) {
+      if (announceExpiryTimer !== null) {
+        clearTimeout(announceExpiryTimer);
+        announceExpiryTimer = null;
       }
-      if (typeof updated === "string" && updated.trim()) {
-        const ms = Date.parse(updated);
-        if (!Number.isNaN(ms)) return new Date(ms);
-      }
-      return null;
-    }
-    function renderZones(data) {
-      if (!zonesEl) return;
-      if (!data || !Array.isArray(data.pcs) || !data.pcs.length) {
-        zonesEl.innerHTML = [
-          { key: "Standard", total: 20, stream: false },
-          { key: "Streamer", total: 2, stream: true }
-        ].map(
-          (z) => `<span class="tv-zpill${z.stream ? " tv-zpill--stream" : ""}"><b>${esc(i18n.zoneTitle(z.key))}:</b> <span>\u2014/${z.total}</span></span>`
-        ).join("");
-        return;
-      }
-      const groups = [];
-      for (const raw of data.pcs) {
-        const state = mapRenderer.normState(raw.state);
-        const key = raw.zone || "";
-        let group = groups.find((g) => g.key === key);
-        if (!group) {
-          group = { key, free: 0, total: 0 };
-          groups.push(group);
+      if (!ann || previewAt) return;
+      const untilMs = Date.parse(ann.until);
+      if (!Number.isFinite(untilMs) || untilMs <= nowMs) return;
+      const delayMs = Math.min(2147483647, Math.max(50, untilMs - nowMs + 50));
+      announceExpiryTimer = setTimeout(() => {
+        announceExpiryTimer = null;
+        if (sseAnnouncement && Date.parse(sseAnnouncement.until) <= Date.now()) {
+          sseAnnouncement = void 0;
         }
-        group.total += 1;
-        if (state === "free") group.free += 1;
-      }
-      zonesEl.innerHTML = groups.map((g) => {
-        const isStream = /stream/i.test(g.key);
-        const label = i18n.zoneTitle(g.key) || i18n.ui("availability.otherZone");
-        return `<span class="tv-zpill${isStream ? " tv-zpill--stream" : ""}${g.free > 0 ? " is-avail" : ""}"><b>${esc(label)}:</b> <span>${esc(g.free)}/${esc(g.total)}</span></span>`;
-      }).join("");
+        renderCurrentScene();
+      }, delayMs);
     }
-    let mapLayoutSettled = false;
-    function renderMap(data) {
-      if (!mapEl || !mapLayoutSettled) return;
-      const byNum = data ? mapRenderer.indexPcs(data.pcs) : /* @__PURE__ */ new Map();
-      mapEl.innerHTML = mapRenderer.renderSvg(byNum, {
-        interactive: false,
-        svgClass: "tv-map__svg",
-        labels: mapLabels
+    function renderCurrentScene() {
+      const nowDate = previewAt ?? /* @__PURE__ */ new Date();
+      const resolved = resolveScreenState(lastTvConfig, screenId, nowDate, clubTimeZone);
+      let activeScene = resolved.scene;
+      let activeSlides = resolved.slides;
+      if (previewSceneId) {
+        activeScene = resolveActiveScene(lastTvConfig, screenId, previewSceneId);
+        activeSlides = selectSceneSlides(
+          lastTvConfig.slides,
+          { type: activeScene.type, options: activeScene.options },
+          nowDate,
+          clubTimeZone
+        );
+      }
+      const candidateAnn = sseAnnouncement !== void 0 ? sseAnnouncement : lastTvConfig.announcement ?? null;
+      const activeAnnouncement = resolveActiveAnnouncement(candidateAnn, screenId, nowDate);
+      if (!previewSceneId && activeAnnouncement) {
+        activeScene = {
+          id: "__emergency_announce__",
+          name: "",
+          type: "announcement"
+        };
+        scheduleAnnouncementExpiry(activeAnnouncement, nowDate.getTime());
+      } else if (announceExpiryTimer !== null && !activeAnnouncement) {
+        clearTimeout(announceExpiryTimer);
+        announceExpiryTimer = null;
+      }
+      const mod = sceneModules[activeScene.type] || sceneModules.map_promo;
+      if (activeSceneType !== mod.type) {
+        if (activeSceneType) {
+          sceneModules[activeSceneType]?.destroy?.();
+        }
+        activeSceneType = mod.type;
+        const isDefaultLayout = mod.type === "map_promo";
+        if (rootEl) rootEl.hidden = !isDefaultLayout;
+        if (stageEl) stageEl.hidden = isDefaultLayout;
+        triggerEnterTransition(isDefaultLayout ? rootEl : stageEl);
+      }
+      seasonalEffect.setTheme(resolved.seasonalTheme);
+      renderTicker(tickerEl, lastTvConfig.ticker, i18n.getLang());
+      mod.render({
+        scene: activeScene,
+        screenId,
+        cfg: lastTvConfig,
+        activeSlides,
+        status: lastData,
+        siteContent: lastSiteContent,
+        announcement: activeAnnouncement,
+        tournament: lastTournament ?? lastTvConfig.activeTournament ?? null,
+        now: nowDate,
+        timeZone: clubTimeZone,
+        kioskCfg,
+        siteCfg,
+        i18n,
+        mapRenderer,
+        mapLabels,
+        mapReady: mapLayoutSettled,
+        qrApi: QR
       });
     }
-    function renderUpdated(data) {
-      if (!updatedEl) return;
-      const updatedDate = data ? parseUpdatedDate(data.updated) : null;
-      if (!updatedDate) {
-        updatedEl.textContent = i18n.ui("availability.tv.loading");
-        return;
-      }
-      updatedEl.textContent = i18n.ui("availability.updated", { time: i18n.formatClubTime(updatedDate) });
-    }
-    function renderLeftAll(data) {
-      renderZones(data);
-      renderMap(data);
-      renderUpdated(data);
-    }
-    mapRenderer.onLayoutChange(() => renderMap(lastData));
-    mapRenderer.whenLayoutReady(1500).catch(() => void 0).then(() => {
-      mapLayoutSettled = true;
-      renderMap(lastData);
-    });
-    let lastConfigSig = "";
-    let slideTimer = null;
-    let activeSlides = [];
-    let activeDefaultSec = 8;
-    let currentSlideIdx = 0;
-    function safeImgSrc(src) {
-      if (typeof src !== "string") return "";
-      const trimmed = src.trim();
-      if (kioskCfg.mode === "lan") {
-        return SAFE_LAN_DATA_RE.test(trimmed) || SAFE_LAN_LOCAL_RE.test(trimmed) || SAFE_MEDIA_RE.test(trimmed) ? trimmed : "";
-      }
-      return SAFE_RASTER_DATA_RE.test(trimmed) || SAFE_RASTER_LOCAL_RE.test(trimmed) || SAFE_MEDIA_RE.test(trimmed) ? trimmed : "";
-    }
-    function safeCardBgSrc(src) {
-      if (typeof src !== "string") return "";
-      const trimmed = src.trim();
-      if (!trimmed || trimmed.includes("..")) return "";
-      return SAFE_RASTER_DATA_RE.test(trimmed) || SAFE_BG_LOCAL_ASSET_RE.test(trimmed) || SAFE_MEDIA_IMG_RE.test(trimmed) ? trimmed : "";
-    }
-    function isWifiQrText(v) {
-      return typeof v === "string" && /WIFI:/i.test(v.replace(INVISIBLE_OR_SPACE_RE, ""));
-    }
-    function looksLikeWifiLabel(...texts) {
-      return texts.some((v) => typeof v === "string" && WIFI_LABEL_RE.test(v.replace(INVISIBLE_FORMAT_RE, "")));
-    }
-    function qrCardScope(c) {
-      const raw = typeof c.scope === "string" ? c.scope.trim().toLowerCase() : "";
-      if (raw === "lan" || raw === "public" || raw === "both") return raw;
-      return isWifiQrText(c.qrText) || looksLikeWifiLabel(c.label, c.sublabel) ? "lan" : "both";
-    }
-    function isCardForThisScreen(c) {
-      const scope = qrCardScope(c);
-      if (kioskCfg.mode === "lan") return scope !== "public";
-      return scope !== "lan" && !isWifiQrText(c.qrText) && !isWifiQrText(c.label) && !isWifiQrText(c.sublabel);
-    }
-    function showSlideAt(idx) {
-      if (slideTimer !== null) {
-        clearTimeout(slideTimer);
-        slideTimer = null;
-      }
-      if (!bannersEl || !activeSlides.length) return;
-      currentSlideIdx = (idx % activeSlides.length + activeSlides.length) % activeSlides.length;
-      const slideNodes = bannersEl.querySelectorAll(".tv-slide");
-      slideNodes.forEach((el, i) => el.classList.toggle("is-active", i === currentSlideIdx));
-      const dotNodes = bannersEl.querySelectorAll(".tv-slide__dot");
-      dotNodes.forEach((el, i) => el.classList.toggle("is-active", i === currentSlideIdx));
-      const current = activeSlides[currentSlideIdx];
-      const sec = Math.min(30, Math.max(5, Number(current?.durationSec) || activeDefaultSec));
-      const bar = bannersEl.querySelector(".tv-slide__bar");
-      if (bar) {
-        bar.style.transition = "none";
-        bar.style.width = "0%";
-        void bar.offsetWidth;
-        if (activeSlides.length > 1) {
-          bar.style.transition = `width ${sec}s linear`;
-          bar.style.width = "100%";
-        } else {
-          bar.style.width = "100%";
-        }
-      }
-      if (activeSlides.length > 1) {
-        slideTimer = setTimeout(() => showSlideAt(currentSlideIdx + 1), sec * 1e3);
-      }
-    }
-    function resolveQrSrc(card) {
-      if (card.qrSource === "upload") {
-        return safeImgSrc(card.qrImageDataUrl);
-      }
-      if (card.qrText) {
-        if (QR && typeof QR.toDataUrl === "function") {
-          try {
-            return QR.toDataUrl(String(card.qrText));
-          } catch {
-            return "";
-          }
-        }
-        if (kioskCfg.mode === "lan") {
-          return `${kioskCfg.qrUrl}?text=${encodeURIComponent(String(card.qrText))}`;
-        }
-      }
-      return "";
-    }
-    function renderTvRight(cfg) {
-      if (!rootEl || !rightEl || !bannersEl || !qrRowEl) return;
-      if (slideTimer !== null) {
-        clearTimeout(slideTimer);
-        slideTimer = null;
-      }
-      const nowMs = Date.now();
-      const slides = (Array.isArray(cfg.slides) ? cfg.slides : []).filter(
-        (s) => Boolean(s && s.enabled !== false && safeImgSrc(s.imageDataUrl) && isSlideInWindow(s, nowMs))
-      );
-      const rawCards = Array.isArray(cfg.qrCards) ? cfg.qrCards : [];
-      const cardsWithQr = [];
-      for (const c of rawCards) {
-        if (!c || c.enabled === false) continue;
-        if (!isCardForThisScreen(c)) continue;
-        const qrSrc = resolveQrSrc(c);
-        if (!qrSrc) continue;
-        cardsWithQr.push({ card: c, qrSrc });
-        if (cardsWithQr.length >= 4) break;
-      }
-      if (!slides.length && !cardsWithQr.length) {
-        rightEl.hidden = true;
-        rootEl.classList.add("tv--map-only");
-        bannersEl.innerHTML = "";
-        qrRowEl.innerHTML = "";
-        return;
-      }
-      rootEl.classList.remove("tv--map-only");
-      rightEl.hidden = false;
-      activeSlides = slides;
-      activeDefaultSec = Math.min(30, Math.max(5, Number(cfg.defaultSlideDurationSec) || 8));
-      if (slides.length) {
-        const slidesHtml = slides.map((s, i) => {
-          const imgSrc = safeImgSrc(s.imageDataUrl);
-          const isVideoSlide = /\.(?:mp4|webm)$/i.test(imgSrc);
-          const withText = s.mode === "with_text" && (s.title || s.subtitle);
-          return `
-            <div class="tv-slide${i === 0 ? " is-active" : ""}">
-              ${isVideoSlide ? `<video class="tv-slide__img" src="${esc(imgSrc)}" autoplay loop muted playsinline></video>` : `<img class="tv-slide__img" src="${esc(imgSrc)}" alt="${esc(s.title || "VADE")}">`}
-              ${withText ? `<div class="tv-slide__scrim">
-                      ${s.title ? `<h2 class="tv-slide__title">${esc(s.title)}</h2>` : ""}
-                      ${s.subtitle ? `<p class="tv-slide__sub">${esc(s.subtitle)}</p>` : ""}
-                    </div>` : ""}
-            </div>`;
-        }).join("");
-        const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
-        bannersEl.innerHTML = `${slidesHtml}${dotsHtml}<div class="tv-slide__bar-track"><div class="tv-slide__bar"></div></div>`;
-        showSlideAt(0);
-      } else {
-        bannersEl.innerHTML = `
-        <div class="tv-promo-fallback">
-          <img src="${esc(site.logo || "assets/logo.svg")}" alt="">
-          <div class="tv-promo-fallback__name">${esc(site.name || "VADE")}</div>
-          <div class="tv-promo-fallback__tag">${esc(i18n.t(site.tagline))}</div>
-        </div>`;
-      }
-      if (cardsWithQr.length) {
-        qrRowEl.hidden = false;
-        qrRowEl.style.setProperty("--qr-cols", String(cardsWithQr.length));
-        const cardMeta = cardsWithQr.map(({ card, qrSrc }) => {
-          const bgImg = card.bgType === "image" ? safeCardBgSrc(card.bgImageDataUrl) : "";
-          const rawBg = String(card.bgColor || "").trim();
-          const bgColor = HEX_COLOR_RE2.test(rawBg) ? rawBg : "#161b26";
-          const rawAccent = String(card.accentColor || "").trim();
-          const accentColor = HEX_COLOR_RE2.test(rawAccent) ? rawAccent : bgColor;
-          return { card, qrSrc, bgImg, bgColor, accentColor };
-        });
-        qrRowEl.innerHTML = cardMeta.map(({ card, qrSrc, bgImg }) => {
-          return `
-            <div class="tv-qr-card${bgImg ? " tv-qr-card--has-bg" : ""}">
-              <div class="tv-qr-card__box">
-                ${qrSrc ? `<img src="${esc(qrSrc)}" alt="${esc(card.label || "QR")}">` : ""}
-              </div>
-              <div class="tv-qr-card__text">
-                <div class="tv-qr-card__label">${esc(card.label || "")}</div>
-                ${card.sublabel ? `<div class="tv-qr-card__sub">${esc(card.sublabel)}</div>` : ""}
-              </div>
-            </div>`;
-        }).join("");
-        qrRowEl.querySelectorAll(".tv-qr-card").forEach((node, idx) => {
-          const meta = cardMeta[idx];
-          const el = node;
-          if (!meta) return;
-          el.style.setProperty("--tv-accent", meta.accentColor);
-          el.style.backgroundColor = meta.bgColor;
-          if (meta.accentColor !== "#161b26") el.style.borderColor = meta.accentColor;
-          if (meta.bgImg) el.style.backgroundImage = `url("${meta.bgImg}")`;
-        });
-      } else {
-        qrRowEl.hidden = true;
-        qrRowEl.innerHTML = "";
-      }
-    }
-    let lastCfg = null;
     function applyTvConfig(cfg) {
       if (!cfg || typeof cfg !== "object") return;
-      lastCfg = cfg;
       lastTvConfig = cfg;
+      sseAnnouncement = void 0;
+      if (kioskCfg.mode === "site") {
+        lastTournament = cfg.activeTournament ?? null;
+      } else if (cfg.activeTournament !== void 0) {
+        lastTournament = cfg.activeTournament ?? null;
+      }
       if (i18n.setLangFromConfig(cfg.lang)) {
         applyStaticLocaleTexts();
-        updateClock();
-        renderLeftAll(lastData);
       }
-      const refSig = (v) => {
-        const s = typeof v === "string" ? v : "";
-        return s.length <= 48 ? s : `${s.length}:${s.slice(0, 24)}:${s.slice(-16)}`;
-      };
-      const sig = JSON.stringify({
-        schemaVersion: cfg.schemaVersion,
-        updatedAt: cfg.updatedAt,
-        lang: cfg.lang,
-        dur: cfg.defaultSlideDurationSec,
-        slides: (cfg.slides || []).map(
-          (s) => `${s.id}:${s.enabled}:${s.mode}:${s.title}:${s.subtitle}:${s.durationSec}:${refSig(s.imageDataUrl)}:${s.startAt ?? ""}:${s.endAt ?? ""}`
-        ),
-        // which slides are inside their date window right now: a slide appears / disappears without a config change
-        inWindow: (cfg.slides || []).map((s) => s && isSlideInWindow(s, Date.now()) ? 1 : 0).join(""),
-        cards: (cfg.qrCards || []).map(
-          (c) => `${c.id}:${c.enabled}:${c.scope || "both"}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${c.accentColor || ""}:${refSig(c.qrImageDataUrl)}:${refSig(c.bgImageDataUrl)}`
-        )
-      });
-      if (sig === lastConfigSig) return;
-      lastConfigSig = sig;
-      renderTvRight(cfg);
+      renderCurrentScene();
     }
     applyStaticLocaleTexts();
-    updateClock();
-    renderLeftAll(null);
+    renderCurrentScene();
+    mapRenderer.onLayoutChange(() => renderCurrentScene());
+    mapRenderer.whenLayoutReady(1500).catch(() => void 0).then(() => {
+      mapLayoutSettled = true;
+      renderCurrentScene();
+    });
     let inflight = false;
     async function pollStatus() {
       if (inflight) return;
       inflight = true;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.max(4e3, kioskCfg.pollIntervalMs - 1e3));
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), Math.max(4e3, kioskCfg.pollIntervalMs - 1e3)) : null;
       try {
         const res = await fetch(kioskCfg.statusUrl, {
           cache: "no-store",
-          signal: controller.signal,
+          ...controller ? { signal: controller.signal } : {},
           headers: { Accept: "application/json" }
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1054,12 +3045,12 @@
         if (!data || !Array.isArray(data.pcs)) throw new Error("bad payload");
         lastData = data;
         if (reconnectEl) reconnectEl.hidden = true;
-        renderLeftAll(lastData);
+        renderCurrentScene();
       } catch (err) {
         if (siteCfg.debug) console.warn("[VADE TV] status:", err);
         if (reconnectEl) reconnectEl.hidden = false;
       } finally {
-        clearTimeout(timer);
+        if (timer !== null) clearTimeout(timer);
         inflight = false;
       }
     }
@@ -1084,6 +3075,63 @@
       } finally {
         if (timer !== null) clearTimeout(timer);
         configInflight = false;
+      }
+    }
+    let contentInflight = false;
+    async function pollSiteContent() {
+      if (contentInflight) return;
+      contentInflight = true;
+      const fetchJson = async (url) => {
+        try {
+          const res = await fetch(url, { cache: "no-store", headers: { Accept: "application/json" } });
+          if (!res.ok) return null;
+          const parsed = await res.json();
+          if (!parsed || typeof parsed !== "object") return null;
+          return parsed.content && typeof parsed.content === "object" ? parsed.content : parsed;
+        } catch {
+          return null;
+        }
+      };
+      try {
+        let next = null;
+        if (kioskCfg.mode === "site") {
+          const [defaults, overlay] = await Promise.all([
+            fetchJson(kioskCfg.contentDefaultUrl),
+            fetchJson(kioskCfg.contentUrl)
+          ]);
+          if (defaults || overlay) {
+            next = {
+              ...defaults ?? {},
+              ...overlay ?? {}
+            };
+          }
+        } else {
+          next = await fetchJson(kioskCfg.contentUrl);
+        }
+        if (next) {
+          lastSiteContent = next;
+          renderCurrentScene();
+        }
+      } finally {
+        contentInflight = false;
+      }
+    }
+    let tournamentInflight = false;
+    async function pollTournament() {
+      if (kioskCfg.mode !== "lan" || tournamentInflight) return;
+      tournamentInflight = true;
+      try {
+        const res = await fetch(kioskCfg.tournamentUrl, {
+          cache: "no-store",
+          headers: { Accept: "application/json" }
+        });
+        if (!res.ok) return;
+        const parsed = await res.json();
+        lastTournament = parsed && typeof parsed === "object" ? parsed : null;
+        renderCurrentScene();
+      } catch {
+      } finally {
+        tournamentInflight = false;
       }
     }
     let activeEventSource = null;
@@ -1198,7 +3246,7 @@
           if (!data || !Array.isArray(data.pcs)) return;
           lastData = data;
           if (reconnectEl) reconnectEl.hidden = true;
-          renderLeftAll(lastData);
+          renderCurrentScene();
         } catch {
         }
       });
@@ -1207,6 +3255,16 @@
           const cfg = JSON.parse(ev.data);
           if (reconnectEl) reconnectEl.hidden = true;
           applyTvConfig(cfg);
+        } catch {
+        }
+      });
+      es.addEventListener("content", (ev) => {
+        try {
+          const content = JSON.parse(ev.data);
+          if (content && typeof content === "object") {
+            lastSiteContent = content;
+            renderCurrentScene();
+          }
         } catch {
         }
       });
@@ -1236,24 +3294,44 @@
         } catch {
         }
       });
+      es.addEventListener("announce", (ev) => {
+        try {
+          const raw = ev.data;
+          const payload = raw ? JSON.parse(raw) : null;
+          sseAnnouncement = payload && typeof payload === "object" ? payload : null;
+          if (reconnectEl) reconnectEl.hidden = true;
+          renderCurrentScene();
+        } catch {
+        }
+      });
+      es.addEventListener("tournament", (ev) => {
+        try {
+          const raw = ev.data;
+          const payload = raw ? JSON.parse(raw) : null;
+          lastTournament = payload && typeof payload === "object" ? payload : null;
+          if (reconnectEl) reconnectEl.hidden = true;
+          renderCurrentScene();
+        } catch {
+        }
+      });
     }
     void pollStatus();
     void pollTvConfig();
+    void pollSiteContent();
+    void pollTournament();
     if (kioskCfg.mode === "lan") {
       connectLanEvents();
       setInterval(() => void pollStatus(), kioskCfg.pollIntervalMs);
     } else {
       setInterval(() => void pollStatus(), kioskCfg.pollIntervalMs);
       setInterval(() => void pollTvConfig(), kioskCfg.configPollIntervalMs);
+      setInterval(() => void pollSiteContent(), 12e4);
       if (heartbeatScreenId) {
         void sendSiteHeartbeat();
         setInterval(() => void sendSiteHeartbeat(), kioskCfg.heartbeatIntervalMs);
       }
     }
-    setInterval(() => {
-      updateClock();
-      if (lastCfg) applyTvConfig(lastCfg);
-    }, 5e3);
+    setInterval(renderCurrentScene, 5e3);
     const bootMs = Date.now();
     setInterval(() => {
       if (Date.now() - bootMs < 12e4) return;
@@ -1278,6 +3356,7 @@
         void acquireWakeLock();
         void pollStatus();
         void pollTvConfig();
+        void pollSiteContent();
       }
     });
   })();

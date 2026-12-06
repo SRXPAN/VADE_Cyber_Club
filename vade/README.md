@@ -8,13 +8,14 @@
 
 | Файл | Що це |
 |---|---|
-| `config.js` | **Увесь контент, переклади та ID трекерів — редагувати тут** |
+| `config.js`, `content.default.json` | Базовий конфіг сайту і дефолтний зліпок контенту (резерв, якщо D1 недоступний; живі зміни приходять із `/api/site-content`). |
 | `index.html` | Сторінка. Міняти лише теги в `<head>` (назва, опис, домен) |
-| `app.js`, `styles.css` | Логіка та стилі, чіпати не потрібно |
+| `tv.html`, `tv.js`, `tv.css` | Єдиний TV-кіоск (`/tv?screen=<id>`), експортується з `Vade_Launcher/packages/kiosk` (`npm run kiosk:export`). |
+| `app.js`, `styles.css`, `club-map.js` | Логіка сайту, стилі й публічна карта залу з `/api/map-layout`. |
 | `arena.js` | Фон «кіберклуб»: ізометричний 3D-інтер'єр (малюється кодом, без картинок) |
 | `manifest.json`, `sw.js` | PWA: встановлення на телефон і робота без інтернету |
-| `_headers` | HTTP-заголовки для Cloudflare Pages |
-| `../functions/` | API для вільних ПК: `/api/club-status` (сюди пише Vade Launcher), `/api/report` (сюди пишуть ПК з агентом `agent/`) і `/api/status` (звідси читає сайт) |
+| `_headers` | HTTP-заголовки та CSP для Cloudflare Pages (`/media/*`, Twitch/YouTube у `frame-src`, заборона `frame-ancestors`). |
+| `../functions/` | Cloudflare Pages Functions (D1 `DB` + R2 `MEDIA`): `/api/club-status`, `/api/status`, `/api/map-layout`, `/api/site-content`, `/api/tv-config`, `/api/tv-heartbeat`, `/api/media`, `/media/[key]`, `/api/book`, `/api/admin/bookings`. |
 | `../agent/` | Програма для ПК клубу — див. `agent/README.md`. На сайті не публікується |
 | `assets/` | Логотип, іконки сайту, `og-image.jpg` — картинка для прев'ю посилань (1200×630, до 300 КБ, щоб її показували месенджери) |
 
@@ -121,7 +122,7 @@
      значення — довгий випадковий рядок (Production). Потрібен новий деплой, щоб секрет підхопився.
   2. Vade Launcher → «Інтеграція з сайтом»: увімкнути, **Webhook URL** `https://vade-cyberclub.pages.dev/api/club-status`,
      **API Secret** — той самий рядок → «Тест підключення» має дати `HTTP 200` (`401` — інший секрет) → «Зберегти».
-  - Стани: `free` → вільний, `occupied` → зайнятий, `maintenance` → сервіс (обслуговування / оновлення ігор), `offline` → вимкнено.
+  - Стани: `free` → вільний, `occupied` (`busy`) → зайнятий, `reserved` → заброньовано (показує час `since`, але приватні примітки броні не передаються), `maintenance` → сервіс (обслуговування / оновлення ігор), `offline` → вимкнено. Дисплей-стіки в публічний статус не потрапляють.
   - Зони Vade Launcher `Regular` / `Stream` стають `Standard` / `Streamer` (таблиця `ZONE` у `club-status.js`).
   - Vade Launcher шле зміни одразу і heartbeat раз на 10 хв. Якщо він мовчить довше за 2 heartbeat + 2 хв (головний ПК
     вимкнений), його ПК показуються вимкненими. У базу пишуться лише змінені ПК — ліміту D1 вистачає з великим запасом.
@@ -132,10 +133,11 @@
 - Зони на сайті перекладаються, якщо назва зони збігається з `name.pl` зони в `zones` (Standard, Streamer, Bootcamp 5×5).
 - Підписи — `ui.availability` у `config.js`.
 
-## Трансляція
+## Контент із лаунчера, трансляція та TV-кіоск (`/tv`)
 
-У `config.js` → `liveStream`: вписати `url` (Twitch / YouTube / Kick) і поставити `active: true`.
-Над кнопкою бронювання з'явиться червона кнопка «Na żywo». Після стріму — повернути `active: false`.
+- **Динамічний контент (`/api/site-content`)**: лаунчер («Сайт → Контент») може публікувати у D1 години роботи (разом із винятками на дату `hours.exceptions`), ціни й пакети, акційну смужку `promoBar` із датами, `liveStream` (з `autoOffAt` автовимкненням), ігри, залізо, відгуки, FAQ й соцмережі. Якщо D1 порожній — використовується `content.default.json` та `config.js`.
+- **Трансляція**: у лаунчері або в `config.js` → `liveStream`: вписати `url` (Twitch / YouTube) і поставити `active: true` (або задати тривалість автовимкнення `autoOffAt`). Над кнопкою бронювання з'явиться індикатор ефіру.
+- **TV-кіоск (`/tv`)**: відкривається як `/tv?screen=<id>`, отримує `/api/tv-config` (сцени `map_promo`, `map_only`, `promo_full`, `prices`, `stream`, `announcement`, `night`, `tournament`; розклад сцен, екстрені оголошення, сезонні ефекти) та `/api/map-layout`, завантажує медіа з `/media/<key>` (`Cache-Control: immutable`) і періодично надсилає heartbeat на `POST /api/tv-heartbeat` (без токена, лише id екрана і роздільність). Приватні `qrText`, `WIFI:` паролі та внутрішні дані лаунчера у публічний `/api/tv-config` не потрапляють.
 
 ## Фон-сцена
 
@@ -155,9 +157,7 @@
 
 ## Безпека
 
-- **`_headers`** — Content-Security-Policy (білий список адрес для скриптів, картинок, відео), заборона вбудовувати
-  сайт у чужі сторінки, заборона камери/мікрофона/геолокації, HSTS. Підключаєте новий сервіс (TikTok Pixel,
-  Clarity, YouTube тощо) — додайте його адреси в CSP, інакше браузер його заблокує (видно в F12 → Console).
+- **`_headers`** — Content-Security-Policy (`/media/*` дозволено для `img-src`/`media-src` через `'self'`, плеєри Twitch і YouTube додані у `frame-src` для сцени `stream`), `frame-ancestors 'none'`, `Permissions-Policy`, HSTS. Заголовок `/media/*` виставляє `Cache-Control: public, max-age=31536000, immutable`. Підключаєте новий сервіс — додайте його адреси в CSP і перевірте `node scripts\check-headers.mjs`.
 - **Бібліотека QR-коду** з cdnjs підключається з перевіркою хешу (SRI). Змінили її версію в `app.js` — оновіть і `QR_LIB_SRI`.
 - **Google Таблиця галереї** — доступ «Усі, хто має посилання» лише на **перегляд**; редагувати — тільки адміністраторам.
 - **2FA** на акаунтах GitHub, Cloudflare, Google, Imgur і Meta: через них можна змінити сайт.
@@ -170,9 +170,10 @@
 
 ## Публікація: Cloudflare Pages
 
-- **З GitHub:** Cloudflare → Workers & Pages → Create → Pages → підключити репозиторій.
+- **З GitHub:** Cloudflare → Workers & Pages → Create → Pages → підключити репозиторій, прив'язати D1 (`DB` → `vade-pcs`) та R2 (`MEDIA` → `vade-media`) і додати секрети (`VADE_TOKEN`, `ADMIN_TOKEN` тощо).
   Build command — порожньо, **Build output directory: `vade`**, Root directory — корінь репозиторію (там лежить `wrangler.toml`).
 - **З комп'ютера:** `npx wrangler pages deploy` у корені репозиторію.
-- **Локально:** `npx wrangler pages dev` у корені репозиторію.
+- **Локально:** `npx wrangler pages dev` у корені репозиторію (з локальними D1 та R2).
+- **Тести та перевірки:** `node --test tests\*.test.mjs`, `node scripts\check-headers.mjs`, `node scripts\check-xss-lint.mjs`.
 
 `index.html` можна відкрити й подвійним кліком, щоб подивитись, але трекери, карта, галерея з таблиці і PWA працюють лише з адреси `https://`.

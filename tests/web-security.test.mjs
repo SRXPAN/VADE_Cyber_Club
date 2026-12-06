@@ -254,6 +254,18 @@ test("1. vade/_headers passes strict CSP & security header checks", () => {
   // Негативна перевірка: unsafe-inline має відхилятися валідатором
   const broken = parseHeadersFile(raw.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'"));
   assert.ok(validateHeaders(broken).length > 0);
+
+  // TV stream scene (task 13): frame-src lists exactly the Twitch player and privacy-enhanced YouTube, nothing wider
+  const frameSrc = csp.get("frame-src") || [];
+  assert.ok(frameSrc.includes("https://player.twitch.tv"));
+  assert.ok(frameSrc.includes("https://www.youtube-nocookie.com"));
+  assert.equal(frameSrc.some((t) => t === "*" || t === "https:" || /^http:|\*/.test(t)), false);
+  for (const bad of ["*", "https:", "http://player.twitch.tv", "https://*.twitch.tv"]) {
+    const wide = parseHeadersFile(raw.replace("frame-src https://www.google.com", `frame-src ${bad} https://www.google.com`));
+    assert.ok(validateHeaders(wide).length > 0, bad);
+  }
+  const noTwitch = parseHeadersFile(raw.replace(" https://player.twitch.tv", ""));
+  assert.ok(validateHeaders(noTwitch).some((e) => /player\.twitch\.tv/.test(e)));
 });
 
 test("2. No inline style= attributes in vade/*.html or app.js/tv.js templates, and local qr.js is wired", () => {
