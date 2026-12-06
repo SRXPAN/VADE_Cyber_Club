@@ -78,6 +78,111 @@
     return typeof ts === "number" ? new Date(ts).toISOString() : ts;
   }
 
+  // ../protocol/src/tournament.ts
+  var BYE_PARTICIPANT = "BYE";
+  var CONTROL_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+  function cleanText(raw, maxLen) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(CONTROL_RE, "").trim().slice(0, maxLen);
+  }
+  function cleanParticipants(raw, max = 16) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of raw) {
+      if (out.length >= max) break;
+      const name = cleanText(item, 60);
+      if (!name || name.toUpperCase() === BYE_PARTICIPANT) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(name);
+    }
+    return out;
+  }
+  function resolveBracketSize(participantCount) {
+    if (participantCount <= 4) return 4;
+    if (participantCount <= 8) return 8;
+    return 16;
+  }
+  function computeTournamentStandings(participants, matches) {
+    const byName = /* @__PURE__ */ new Map();
+    const ensure = (name) => {
+      if (!name || name === BYE_PARTICIPANT) return null;
+      const existing = byName.get(name);
+      if (existing) return existing;
+      const created = {
+        participant: name,
+        played: 0,
+        wins: 0,
+        draws: 0,
+        losses: 0,
+        scoreFor: 0,
+        scoreAgainst: 0,
+        points: 0
+      };
+      byName.set(name, created);
+      return created;
+    };
+    for (const p of cleanParticipants(participants, 16)) ensure(p);
+    for (const m of matches) {
+      if (m.status !== "done") continue;
+      if (!m.teamA || !m.teamB || m.teamA === BYE_PARTICIPANT || m.teamB === BYE_PARTICIPANT) continue;
+      const a = ensure(m.teamA);
+      const b = ensure(m.teamB);
+      if (!a || !b) continue;
+      a.played += 1;
+      b.played += 1;
+      const sA = typeof m.scoreA === "number" && Number.isFinite(m.scoreA) ? m.scoreA : null;
+      const sB = typeof m.scoreB === "number" && Number.isFinite(m.scoreB) ? m.scoreB : null;
+      if (sA !== null && sB !== null) {
+        a.scoreFor += sA;
+        a.scoreAgainst += sB;
+        b.scoreFor += sB;
+        b.scoreAgainst += sA;
+      }
+      if (m.winner && m.winner === m.teamA) {
+        a.wins += 1;
+        a.points += 3;
+        b.losses += 1;
+      } else if (m.winner && m.winner === m.teamB) {
+        b.wins += 1;
+        b.points += 3;
+        a.losses += 1;
+      } else if (sA !== null && sB !== null) {
+        if (sA > sB) {
+          a.wins += 1;
+          a.points += 3;
+          b.losses += 1;
+        } else if (sB > sA) {
+          b.wins += 1;
+          b.points += 3;
+          a.losses += 1;
+        } else {
+          a.draws += 1;
+          b.draws += 1;
+          a.points += 1;
+          b.points += 1;
+        }
+      }
+    }
+    return [...byName.values()].sort((x, y) => {
+      if (y.points !== x.points) return y.points - x.points;
+      if (y.wins !== x.wins) return y.wins - x.wins;
+      const diffY = y.scoreFor - y.scoreAgainst;
+      const diffX = x.scoreFor - x.scoreAgainst;
+      if (diffY !== diffX) return diffY - diffX;
+      return x.participant.localeCompare(y.participant);
+    });
+  }
+  function findNextTournamentMatch(matches) {
+    const playable = (m) => Boolean(m.teamA && m.teamB && m.teamA !== BYE_PARTICIPANT && m.teamB !== BYE_PARTICIPANT);
+    const live = matches.find((m) => m.status === "live" && playable(m));
+    if (live) return live;
+    const pending = matches.filter((m) => m.status === "pending" && playable(m)).sort((a, b) => a.round - b.round || a.slot - b.slot);
+    return pending[0] ?? null;
+  }
+
   // ../protocol/src/tv.ts
   var DEFAULT_TV_SCREEN_ID = "default";
   var DEFAULT_TV_SCENE_ID = "map_promo";
@@ -89,8 +194,30 @@
     "prices",
     "stream",
     "announcement",
-    "night"
+    "night",
+    "tournament"
   ];
+  var TV_LIMITS = {
+    maxSlides: 8,
+    maxQrCards: 4,
+    maxScreens: 64,
+    maxScenes: 24,
+    maxScheduleRules: 24,
+    minDurationSec: 5,
+    maxDurationSec: 30,
+    defaultDurationSec: 8,
+    minFocus: 0,
+    maxFocus: 100,
+    minZoom: 1,
+    maxZoom: 2,
+    minTickerSpeed: 20,
+    maxTickerSpeed: 200,
+    defaultTickerSpeed: 70,
+    maxTickerTextLen: 400,
+    minPort: 1024,
+    maxPort: 65535,
+    maxDataUrlBytes: 15e5
+  };
   var TV_PUBLIC_MAX_BODY_BYTES = 4 * 1024 * 1024;
   var HTTP_URL_RE = /^https?:\/\//i;
   var INVISIBLE_FORMAT_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
@@ -179,6 +306,64 @@
   function sanitizeSeasonalTheme(raw) {
     return raw === "none" || raw === "snow" || raw === "halloween" ? raw : void 0;
   }
+  function sanitizeAnnouncementOverlay(raw, publicOnly = false) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rec = raw;
+    const until = sanitizeTimestampIso(rec.until);
+    if (!until) return null;
+    const cleanAnnText = (v) => {
+      if (typeof v !== "string") return "";
+      if (publicOnly && isPublicWifiFreeText(v)) return "";
+      return v.replace(INVISIBLE_FORMAT_RE, "").trim().slice(0, 500);
+    };
+    let text = null;
+    if (typeof rec.text === "string") {
+      const s = cleanAnnText(rec.text);
+      if (s) text = s;
+    } else if (rec.text && typeof rec.text === "object" && !Array.isArray(rec.text)) {
+      const obj = rec.text;
+      const pl = cleanAnnText(obj.pl);
+      const ua = cleanAnnText(obj.ua ?? obj.uk);
+      const en = cleanAnnText(obj.en);
+      if (pl || ua || en) {
+        text = {
+          ...pl ? { pl } : {},
+          ...ua ? { ua } : {},
+          ...en ? { en } : {}
+        };
+      }
+    }
+    if (!text) return null;
+    const screens = [];
+    if (Array.isArray(rec.screens)) {
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of rec.screens) {
+        if (screens.length >= TV_LIMITS.maxScreens) break;
+        if (typeof item !== "string") continue;
+        const cleanId = item.trim();
+        if (!TV_SCREEN_ID_RE.test(cleanId) || seen.has(cleanId)) continue;
+        seen.add(cleanId);
+        screens.push(cleanId);
+      }
+    }
+    const severity = rec.severity === "info" || rec.severity === "warn" || rec.severity === "urgent" ? rec.severity : "urgent";
+    return {
+      text,
+      until,
+      ...screens.length > 0 ? { screens } : {},
+      severity
+    };
+  }
+  function resolveActiveAnnouncement(announcement, screenId, now = /* @__PURE__ */ new Date()) {
+    const clean = sanitizeAnnouncementOverlay(announcement);
+    if (!clean) return null;
+    const nowMs = now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(String(now));
+    const untilMs = Date.parse(clean.until);
+    if (!Number.isFinite(nowMs) || !Number.isFinite(untilMs) || untilMs <= nowMs) return null;
+    const cleanScreen = sanitizeTvScreenId(screenId);
+    if (clean.screens && clean.screens.length > 0 && !clean.screens.includes(cleanScreen)) return null;
+    return clean;
+  }
   function sanitizeTvScreenId(raw, fallback = DEFAULT_TV_SCREEN_ID) {
     if (typeof raw !== "string") return fallback;
     const trimmed = raw.trim();
@@ -186,6 +371,9 @@
   }
   function defaultTvScenes() {
     return [{ id: DEFAULT_TV_SCENE_ID, name: "Map + Promo", type: "map_promo" }];
+  }
+  function isPublicWifiFreeText(raw) {
+    return isWifiQrText(raw) || looksLikeWifiLabel(raw);
   }
   var WEEKDAY_MAP = {
     Sun: 0,
@@ -405,6 +593,7 @@
     const layoutUrl = nonEmptyUrl(raw.layoutUrl, "/api/map-layout");
     const contentUrl = nonEmptyUrl(raw.contentUrl, "/api/site-content");
     const contentDefaultUrl = nonEmptyUrl(raw.contentDefaultUrl, "content.default.json");
+    const tournamentUrl = nonEmptyUrl(raw.tournamentUrl, "/api/tournament");
     const eventsUrl = nonEmptyUrl(raw.eventsUrl, "/api/events");
     const helloUrl = nonEmptyUrl(raw.helloUrl, "/api/tv-hello");
     const heartbeatUrl = nonEmptyUrl(raw.heartbeatUrl, "/api/tv-heartbeat");
@@ -420,6 +609,7 @@
       layoutUrl,
       contentUrl,
       contentDefaultUrl,
+      tournamentUrl,
       eventsUrl,
       helloUrl,
       heartbeatUrl,
@@ -656,8 +846,17 @@
       state: {
         free: { pl: "Wolny", uk: "\u0412\u0456\u043B\u044C\u043D\u0438\u0439", en: "Free", ru: "\u0421\u0432\u043E\u0431\u043E\u0434\u0435\u043D" },
         busy: { pl: "Zaj\u0119ty", uk: "\u0417\u0430\u0439\u043D\u044F\u0442\u0438\u0439", en: "Busy", ru: "\u0417\u0430\u043D\u044F\u0442" },
+        reserved: { pl: "Zarezerwowane", uk: "\u0417\u0430\u0431\u0440\u043E\u043D\u044C\u043E\u0432\u0430\u043D\u043E", en: "Reserved", ru: "\u0417\u0430\u0431\u0440\u043E\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043E" },
         maintenance: { pl: "Serwis", uk: "\u0421\u0435\u0440\u0432\u0456\u0441", en: "Maintenance", ru: "\u0421\u0435\u0440\u0432\u0438\u0441" },
         offline: { pl: "Wy\u0142\u0105czony", uk: "\u0412\u0438\u043C\u043A\u043D\u0435\u043D\u043E", en: "Off", ru: "\u0412\u044B\u043A\u043B\u044E\u0447\u0435\u043D" }
+      },
+      since: {
+        reserved: {
+          pl: "zarezerwowane od {time}",
+          uk: "\u0437\u0430\u0431\u0440\u043E\u043D\u044C\u043E\u0432\u0430\u043D\u043E \u0437 {time}",
+          en: "reserved from {time}",
+          ru: "\u0437\u0430\u0431\u0440\u043E\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043E \u0441 {time}"
+        }
       },
       updated: {
         pl: "Stan na {time}",
@@ -792,6 +991,102 @@
           info: { pl: "Info", uk: "\u0406\u043D\u0444\u043E", en: "Info", ru: "\u0418\u043D\u0444\u043E" },
           warn: { pl: "Uwaga", uk: "\u0423\u0432\u0430\u0433\u0430", en: "Warning", ru: "\u0412\u043D\u0438\u043C\u0430\u043D\u0438\u0435" },
           urgent: { pl: "Pilne", uk: "\u0422\u0435\u0440\u043C\u0456\u043D\u043E\u0432\u043E", en: "Urgent", ru: "\u0421\u0440\u043E\u0447\u043D\u043E" }
+        },
+        emergencyBadge: {
+          pl: "PILNE OG\u0141OSZENIE",
+          uk: "\u0422\u0415\u0420\u041C\u0406\u041D\u041E\u0412\u0415 \u041E\u0413\u041E\u041B\u041E\u0428\u0415\u041D\u041D\u042F",
+          en: "URGENT NOTICE",
+          ru: "\u0421\u0420\u041E\u0427\u041D\u041E\u0415 \u041E\u0411\u042A\u042F\u0412\u041B\u0415\u041D\u0418\u0415"
+        },
+        untilTime: {
+          pl: "do {time}",
+          uk: "\u0434\u043E {time}",
+          en: "until {time}",
+          ru: "\u0434\u043E {time}"
+        },
+        tournamentTitle: {
+          pl: "Turniej",
+          uk: "\u0422\u0443\u0440\u043D\u0456\u0440",
+          en: "Tournament",
+          ru: "\u0422\u0443\u0440\u043D\u0438\u0440"
+        },
+        tournamentNextMatch: {
+          pl: "Nast\u0119pny mecz",
+          uk: "\u041D\u0430\u0441\u0442\u0443\u043F\u043D\u0438\u0439 \u043C\u0430\u0442\u0447",
+          en: "Next match",
+          ru: "\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043C\u0430\u0442\u0447"
+        },
+        tournamentLiveBadge: {
+          pl: "NA \u017BYWO",
+          uk: "\u0412 \u0415\u0424\u0406\u0420\u0406",
+          en: "LIVE",
+          ru: "\u0412 \u042D\u0424\u0418\u0420\u0415"
+        },
+        tournamentStandings: {
+          pl: "Tabela wynik\xF3w",
+          uk: "\u0422\u0443\u0440\u043D\u0456\u0440\u043D\u0430 \u0442\u0430\u0431\u043B\u0438\u0446\u044F",
+          en: "Standings",
+          ru: "\u0422\u0443\u0440\u043D\u0438\u0440\u043D\u0430\u044F \u0442\u0430\u0431\u043B\u0438\u0446\u0430"
+        },
+        tournamentBracket: {
+          pl: "Drabinka turniejowa",
+          uk: "\u0422\u0443\u0440\u043D\u0456\u0440\u043D\u0430 \u0441\u0456\u0442\u043A\u0430",
+          en: "Tournament Bracket",
+          ru: "\u0422\u0443\u0440\u043D\u0438\u0440\u043D\u0430\u044F \u0441\u0435\u0442\u043A\u0430"
+        },
+        tournamentRound: {
+          pl: "Runda {n}",
+          uk: "\u0420\u0430\u0443\u043D\u0434 {n}",
+          en: "Round {n}",
+          ru: "\u0420\u0430\u0443\u043D\u0434 {n}"
+        },
+        tournamentFinal: {
+          pl: "Fina\u0142",
+          uk: "\u0424\u0456\u043D\u0430\u043B",
+          en: "Final",
+          ru: "\u0424\u0438\u043D\u0430\u043B"
+        },
+        tournamentSemifinal: {
+          pl: "1/2 fina\u0142u",
+          uk: "1/2 \u0444\u0456\u043D\u0430\u043B\u0443",
+          en: "Semifinals",
+          ru: "1/2 \u0444\u0438\u043D\u0430\u043B\u0430"
+        },
+        tournamentQuarterfinal: {
+          pl: "1/4 fina\u0142u",
+          uk: "1/4 \u0444\u0456\u043D\u0430\u043B\u0443",
+          en: "Quarterfinals",
+          ru: "1/4 \u0444\u0438\u043D\u0430\u043B\u0430"
+        },
+        tournamentRoundOf16: {
+          pl: "1/8 fina\u0142u",
+          uk: "1/8 \u0444\u0456\u043D\u0430\u043B\u0443",
+          en: "Round of 16",
+          ru: "1/8 \u0444\u0438\u043D\u0430\u043B\u0430"
+        },
+        tournamentPcs: {
+          pl: "Stanowiska",
+          uk: "\u0406\u0433\u0440\u043E\u0432\u0456 \u041F\u041A",
+          en: "PCs",
+          ru: "\u0418\u0433\u0440\u043E\u0432\u044B\u0435 \u041F\u041A"
+        },
+        tournamentTbd: {
+          pl: "TBD",
+          uk: "\u041E\u0447\u0456\u043A\u0443\u0454\u0442\u044C\u0441\u044F",
+          en: "TBD",
+          ru: "\u041E\u0436\u0438\u0434\u0430\u0435\u0442\u0441\u044F"
+        },
+        tournamentPts: {
+          pl: "Pkt",
+          uk: "\u041E\u0447\u043A\u0438",
+          en: "Pts",
+          ru: "\u041E\u0447\u043A\u0438"
+        },
+        tournamentNoActive: {
+          pl: "Brak aktywnego turnieju",
+          uk: "\u041D\u0430\u0440\u0430\u0437\u0456 \u043D\u0435\u043C\u0430\u0454 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0433\u043E \u0442\u0443\u0440\u043D\u0456\u0440\u0443",
+          en: "No active tournament right now",
+          ru: "\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0433\u043E \u0442\u0443\u0440\u043D\u0438\u0440\u0430"
         }
       }
     }
@@ -921,7 +1216,7 @@
   function normState(state) {
     const s = String(state || "").toLowerCase();
     if (s === "occupied") return "busy";
-    if (s === "free" || s === "busy" || s === "maintenance" || s === "offline") return s;
+    if (s === "free" || s === "busy" || s === "reserved" || s === "maintenance" || s === "offline") return s;
     return "offline";
   }
   function extractNum(pc) {
@@ -1397,8 +1692,28 @@
     }
     return null;
   }
+  function summarizeReservedPcs(status, mapRenderer, i18n) {
+    if (!status || !Array.isArray(status.pcs)) return { count: 0, labelText: "" };
+    const reserved = status.pcs.filter((p) => mapRenderer.normState(p?.state) === "reserved");
+    if (!reserved.length) return { count: 0, labelText: "" };
+    const parts = reserved.slice(0, 4).map((p) => {
+      const num = typeof p.pos === "number" && Number.isInteger(p.pos) ? p.pos : typeof p.id === "number" && Number.isInteger(p.id) ? p.id : String(p.id ?? p.name ?? "").replace(/^.*:/, "");
+      const fromDate = p.reservedFrom ? parseUpdatedDate(p.reservedFrom) : p.since ? parseUpdatedDate(p.since) : null;
+      const sinceTxt = fromDate ? i18n.ui("availability.since.reserved", { time: i18n.formatClubTime(fromDate) }) : "";
+      return sinceTxt ? `PC ${num} (${sinceTxt})` : `PC ${num}`;
+    });
+    const suffix = reserved.length > 4 ? ` +${reserved.length - 4}` : "";
+    return { count: reserved.length, labelText: `${parts.join(" \xB7 ")}${suffix}` };
+  }
 
   // src/scenes/announcement.ts
+  function resolveAnnouncementText(raw, lang) {
+    if (typeof raw === "string") return raw.trim();
+    if (!raw || typeof raw !== "object") return "";
+    const mappedLang = lang === "uk" ? "ua" : lang;
+    const candidate = (mappedLang === "pl" ? raw.pl : mappedLang === "ua" ? raw.ua : mappedLang === "en" ? raw.en : void 0) ?? raw.pl ?? raw.ua ?? raw.en ?? "";
+    return String(candidate).trim();
+  }
   function createAnnouncementScene() {
     let lastSig = "";
     return {
@@ -1408,9 +1723,15 @@
         if (!stage) return;
         const site = state.siteCfg.site ?? {};
         const opts = state.scene.options ?? {};
-        const sev = opts.severity === "urgent" || opts.severity === "warn" ? opts.severity : "info";
-        const title = opts.title?.trim() || state.scene.name || state.i18n.ui("availability.scenes.announcementTitle");
-        const body = opts.body?.trim() || "";
+        const overlay = state.announcement;
+        const sevRaw = overlay?.severity ?? opts.severity;
+        const sev = sevRaw === "urgent" || sevRaw === "warn" ? sevRaw : "info";
+        const overlayBody = overlay ? resolveAnnouncementText(overlay.text, state.i18n.getLang()) : "";
+        const untilMs = overlay?.until ? Date.parse(overlay.until) : NaN;
+        const untilText = Number.isFinite(untilMs) ? state.i18n.ui("availability.scenes.untilTime", { time: state.i18n.formatClubTime(new Date(untilMs)) }) : "";
+        const title = overlay ? overlayBody || state.i18n.ui("availability.scenes.announcementTitle") : opts.title?.trim() || state.scene.name || state.i18n.ui("availability.scenes.announcementTitle");
+        const body = overlay ? untilText : opts.body?.trim() || "";
+        const badgeLabel = overlay ? state.i18n.ui("availability.scenes.emergencyBadge") : sev.toUpperCase();
         const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
         const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
         const pillsHtml = groups.map((g) => {
@@ -1418,7 +1739,7 @@
           return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${hasPcs && g.free > 0 ? " is-avail" : ""}"><b>${esc(g.label)}:</b> <span>${val}</span></span>`;
         }).join("");
         const heading = state.i18n.ui("availability.scenes.announcementTitle");
-        const sevLabel = state.i18n.ui(`availability.scenes.severity.${sev}`);
+        const sevLabel = overlay ? state.i18n.ui("availability.scenes.emergencyBadge") : state.i18n.ui(`availability.scenes.severity.${sev}`);
         const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${heading}|${sevLabel}|${sev}|${title}|${body}|${pillsHtml}`;
         if (sig === lastSig && stage.querySelector(".tv-scene--announcement")) {
           const clockEl = stage.querySelector(".tv-clock");
@@ -1506,14 +1827,17 @@
           svgClass: "tv-map__svg",
           labels: state.mapLabels
         }) : "";
-        const legendHtml = [
+        const reservedSummary = summarizeReservedPcs(state.status, state.mapRenderer, state.i18n);
+        const legendItems = [
           { cls: "free", label: state.i18n.ui("availability.state.free") },
           { cls: "busy", label: state.i18n.ui("availability.state.busy") },
+          ...reservedSummary.count > 0 ? [{ cls: "reserved", label: state.i18n.ui("availability.state.reserved") }] : [],
           { cls: "maint", label: state.i18n.ui("availability.state.maintenance") },
           { cls: "off", label: state.i18n.ui("availability.state.offline") }
-        ].map(
+        ];
+        const legendHtml = `${legendItems.map(
           (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
-        ).join("");
+        ).join("")}${reservedSummary.labelText ? `<span class="tv-reserved-note">${esc(reservedSummary.labelText)}</span>` : ""}`;
         const titleText = state.i18n.ui("availability.tv.title");
         const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${titleText}|${kpiHtml}|${zoneCardsHtml}|${svgHtml}|${legendHtml}`;
         if (sig === lastSig && stage.querySelector(".tv-scene--map-only")) {
@@ -1626,8 +1950,8 @@
       const container = getContainer();
       if (!container || !activeSlides.length) return;
       const activeIdx = (idx % activeSlides.length + activeSlides.length) % activeSlides.length;
-      container.querySelectorAll?.(".tv-slide").forEach((el, i) => el.classList?.toggle("is-active", i === activeIdx));
-      container.querySelectorAll?.(".tv-slide__dot").forEach((el, i) => el.classList?.toggle("is-active", i === activeIdx));
+      container.querySelectorAll?.(".tv-slide").forEach((el2, i) => el2.classList?.toggle("is-active", i === activeIdx));
+      container.querySelectorAll?.(".tv-slide__dot").forEach((el2, i) => el2.classList?.toggle("is-active", i === activeIdx));
       const slideNodes = container.querySelectorAll?.(".tv-slide") ?? [];
       for (let i = 0; i < slideNodes.length; i++) {
         if (i === activeIdx) continue;
@@ -1738,15 +2062,20 @@
         if (brandEl) brandEl.textContent = site.name || "VADE";
         if (titleEl) titleEl.textContent = state.i18n.ui("availability.tv.title");
         if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+        const reservedSummary = summarizeReservedPcs(state.status, state.mapRenderer, state.i18n);
         if (legendEl) {
-          const nextLegendHtml = [
+          const legendItems = [
             { cls: "free", label: state.i18n.ui("availability.state.free") },
             { cls: "busy", label: state.i18n.ui("availability.state.busy") },
+            ...reservedSummary.count > 0 ? [{ cls: "reserved", label: state.i18n.ui("availability.state.reserved") }] : [],
             { cls: "maint", label: state.i18n.ui("availability.state.maintenance") },
             { cls: "off", label: state.i18n.ui("availability.state.offline") }
-          ].map(
+          ];
+          const keysHtml = legendItems.map(
             (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
           ).join("");
+          const resNoteHtml = reservedSummary.labelText ? `<span class="tv-reserved-note">${esc(reservedSummary.labelText)}</span>` : "";
+          const nextLegendHtml = `${keysHtml}${resNoteHtml}`;
           if (nextLegendHtml !== lastLegendHtml) {
             lastLegendHtml = nextLegendHtml;
             legendEl.innerHTML = nextLegendHtml;
@@ -1869,12 +2198,12 @@
           ).join("");
           qrRowEl.querySelectorAll(".tv-qr-card").forEach((node, idx) => {
             const meta = cardMeta[idx];
-            const el = node;
+            const el2 = node;
             if (!meta) return;
-            el.style.setProperty("--tv-accent", meta.accentColor);
-            el.style.backgroundColor = meta.bgColor;
-            if (meta.accentColor !== "#161b26") el.style.borderColor = meta.accentColor;
-            if (meta.bgImg) el.style.backgroundImage = `url("${meta.bgImg}")`;
+            el2.style.setProperty("--tv-accent", meta.accentColor);
+            el2.style.backgroundColor = meta.bgColor;
+            if (meta.accentColor !== "#161b26") el2.style.borderColor = meta.accentColor;
+            if (meta.bgImg) el2.style.backgroundImage = `url("${meta.bgImg}")`;
           });
         } else {
           qrRowEl.hidden = true;
@@ -2215,6 +2544,214 @@
     };
   }
 
+  // src/scenes/tournament.ts
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== void 0) node.textContent = text;
+    return node;
+  }
+  function roundTitle(round, roundsTotal, state) {
+    const remaining = roundsTotal - round;
+    if (remaining === 0) return state.i18n.ui("availability.scenes.tournamentFinal");
+    if (remaining === 1) return state.i18n.ui("availability.scenes.tournamentSemifinal");
+    if (remaining === 2) return state.i18n.ui("availability.scenes.tournamentQuarterfinal");
+    if (remaining === 3) return state.i18n.ui("availability.scenes.tournamentRoundOf16");
+    return state.i18n.ui("availability.scenes.tournamentRound", { n: round });
+  }
+  function displayTeam(name, state) {
+    if (!name) return state.i18n.ui("availability.scenes.tournamentTbd");
+    if (name === BYE_PARTICIPANT) return "BYE";
+    return name;
+  }
+  function renderMatchCard(m, state) {
+    const card = el(
+      "div",
+      `tv-trn-match${m.status === "live" ? " tv-trn-match--live" : ""}${m.status === "done" ? " tv-trn-match--done" : ""}`
+    );
+    card.dataset.matchId = m.id;
+    const meta = el("div", "tv-trn-match__meta");
+    if (m.status === "live") {
+      meta.appendChild(el("span", "tv-trn-match__live", state.i18n.ui("availability.scenes.tournamentLiveBadge")));
+    }
+    if (m.pcIds && m.pcIds.length > 0) {
+      meta.appendChild(el("span", "tv-trn-match__pcs", `PC ${m.pcIds.join(", ")}`));
+    }
+    if (meta.childElementCount > 0) card.appendChild(meta);
+    const mkRow = (team, score, isWin) => {
+      const row = el("div", `tv-trn-team${isWin ? " tv-trn-team--win" : ""}${team === BYE_PARTICIPANT ? " tv-trn-team--bye" : ""}`);
+      row.appendChild(el("span", "tv-trn-team__name", displayTeam(team, state)));
+      row.appendChild(el("span", "tv-trn-team__score", score !== void 0 ? String(score) : "\u2013"));
+      return row;
+    };
+    card.appendChild(mkRow(m.teamA, m.scoreA, Boolean(m.winner && m.winner === m.teamA)));
+    card.appendChild(mkRow(m.teamB, m.scoreB, Boolean(m.winner && m.winner === m.teamB)));
+    return card;
+  }
+  function renderBracket(t, state) {
+    const rounds = /* @__PURE__ */ new Map();
+    let maxRound = 0;
+    for (const m of t.matches) {
+      const r = Math.max(1, Number(m.round) || 1);
+      if (r > maxRound) maxRound = r;
+      const list = rounds.get(r) ?? [];
+      list.push(m);
+      rounds.set(r, list);
+    }
+    const size = resolveBracketSize(Math.max(t.participants.length, (rounds.get(1)?.length ?? 0) * 2));
+    const roundsTotal = Math.max(maxRound, Math.round(Math.log2(size)));
+    const grid = el("div", `tv-bracket tv-bracket--${size}`);
+    for (let r = 1; r <= roundsTotal; r++) {
+      const col = el("section", `tv-bracket__round tv-bracket__round--r${r}`);
+      col.appendChild(el("h3", "tv-bracket__round-title", roundTitle(r, roundsTotal, state)));
+      const listWrap = el("div", "tv-bracket__matches");
+      const list = (rounds.get(r) ?? []).slice().sort((a, b) => a.slot - b.slot);
+      for (const m of list) {
+        listWrap.appendChild(renderMatchCard(m, state));
+      }
+      col.appendChild(listWrap);
+      grid.appendChild(col);
+    }
+    return grid;
+  }
+  function renderStandingsView(t, state) {
+    const wrap = el("div", "tv-trn-table-layout");
+    const standings = computeTournamentStandings(t.participants, t.matches);
+    const tableCard = el("section", "tv-trn-panel");
+    tableCard.appendChild(el("h3", "tv-trn-panel__title", state.i18n.ui("availability.scenes.tournamentStandings")));
+    const table = el("table", "tv-standings");
+    const thead = document.createElement("thead");
+    const hRow = document.createElement("tr");
+    for (const colLabel of ["#", "", "P", "W", "D", "L", state.i18n.ui("availability.scenes.tournamentPts")]) {
+      hRow.appendChild(el("th", void 0, colLabel));
+    }
+    thead.appendChild(hRow);
+    table.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    standings.forEach((s, idx) => {
+      const tr = document.createElement("tr");
+      tr.appendChild(el("td", "tv-standings__rank", String(idx + 1)));
+      tr.appendChild(el("td", "tv-standings__name", s.participant));
+      tr.appendChild(el("td", void 0, String(s.played)));
+      tr.appendChild(el("td", void 0, String(s.wins)));
+      tr.appendChild(el("td", void 0, String(s.draws)));
+      tr.appendChild(el("td", void 0, String(s.losses)));
+      tr.appendChild(el("td", "tv-standings__pts", String(s.points)));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    tableCard.appendChild(table);
+    wrap.appendChild(tableCard);
+    const matchesCard = el("aside", "tv-trn-panel tv-trn-panel--matches");
+    matchesCard.appendChild(el("h3", "tv-trn-panel__title", state.i18n.ui("availability.scenes.tournamentBracket")));
+    const matchList = el("div", "tv-trn-match-list");
+    const ordered = t.matches.slice().sort((a, b) => {
+      const rank = (s) => s === "live" ? 0 : s === "pending" ? 1 : 2;
+      return rank(a.status) - rank(b.status) || a.round - b.round || a.slot - b.slot;
+    }).slice(0, 8);
+    for (const m of ordered) {
+      matchList.appendChild(renderMatchCard(m, state));
+    }
+    matchesCard.appendChild(matchList);
+    wrap.appendChild(matchesCard);
+    return wrap;
+  }
+  function createTournamentScene() {
+    return {
+      type: "tournament",
+      render(state) {
+        const stage = document.getElementById("tvSceneStage");
+        if (!stage) return;
+        const site = state.siteCfg.site ?? {};
+        const tournament = state.tournament ?? state.cfg.activeTournament ?? null;
+        stage.textContent = "";
+        const root = el("div", "tv-scene tv-scene--tournament");
+        const header = el("header", "tv-top");
+        const brand = el("div", "tv-brand");
+        const logo = document.createElement("img");
+        logo.className = "tv-brand__logo";
+        logo.src = site.logo || "assets/logo.svg";
+        logo.alt = "";
+        logo.width = 54;
+        logo.height = 54;
+        brand.appendChild(logo);
+        const brandText = el("div", "tv-brand__text");
+        brandText.appendChild(el("span", "tv-brand__name", tournament?.game || site.name || "VADE"));
+        brandText.appendChild(
+          el("h1", "tv-brand__title", tournament?.name || state.i18n.ui("availability.scenes.tournamentTitle"))
+        );
+        brand.appendChild(brandText);
+        header.appendChild(brand);
+        const metaBar = el("div", "tv-trn-meta");
+        if (tournament) {
+          const startDate = parseUpdatedDate(tournament.startAt);
+          if (startDate) {
+            metaBar.appendChild(el("span", "tv-zpill", state.i18n.formatClubTime(startDate)));
+          }
+          if (tournament.pcIds.length > 0) {
+            metaBar.appendChild(
+              el(
+                "span",
+                "tv-zpill tv-zpill--reserved",
+                `${state.i18n.ui("availability.scenes.tournamentPcs")}: ${tournament.pcIds.join(", ")}`
+              )
+            );
+          }
+        }
+        header.appendChild(metaBar);
+        const clockEl = el("div", "tv-clock", state.i18n.formatClubTime(state.now));
+        clockEl.setAttribute("aria-live", "off");
+        header.appendChild(clockEl);
+        root.appendChild(header);
+        const body = el("main", "tv-trn-stage");
+        if (!tournament) {
+          const empty = el("div", "tv-trn-empty", state.i18n.ui("availability.scenes.tournamentNoActive"));
+          body.appendChild(empty);
+        } else {
+          const nextMatch = findNextTournamentMatch(tournament.matches);
+          if (nextMatch) {
+            const nextBanner = el("div", "tv-trn-next");
+            nextBanner.appendChild(
+              el(
+                "span",
+                `tv-trn-next__badge${nextMatch.status === "live" ? " is-live" : ""}`,
+                nextMatch.status === "live" ? state.i18n.ui("availability.scenes.tournamentLiveBadge") : state.i18n.ui("availability.scenes.tournamentNextMatch")
+              )
+            );
+            nextBanner.appendChild(
+              el(
+                "span",
+                "tv-trn-next__teams",
+                `${displayTeam(nextMatch.teamA, state)}  vs  ${displayTeam(nextMatch.teamB, state)}`
+              )
+            );
+            if (nextMatch.pcIds && nextMatch.pcIds.length > 0) {
+              nextBanner.appendChild(
+                el(
+                  "span",
+                  "tv-trn-next__pcs",
+                  `${state.i18n.ui("availability.scenes.tournamentPcs")}: PC ${nextMatch.pcIds.join(", ")}`
+                )
+              );
+            }
+            body.appendChild(nextBanner);
+          }
+          if (tournament.format === "table") {
+            body.appendChild(renderStandingsView(tournament, state));
+          } else {
+            body.appendChild(renderBracket(tournament, state));
+          }
+        }
+        root.appendChild(body);
+        stage.appendChild(root);
+      },
+      destroy() {
+        const stage = document.getElementById("tvSceneStage");
+        if (stage) stage.textContent = "";
+      }
+    };
+  }
+
   // src/scenes/index.ts
   var VALID_TYPES = /* @__PURE__ */ new Set([
     "map_promo",
@@ -2223,7 +2760,8 @@
     "prices",
     "stream",
     "announcement",
-    "night"
+    "night",
+    "tournament"
   ]);
   function createSceneModules() {
     return {
@@ -2233,7 +2771,8 @@
       prices: createPricesScene(),
       stream: createStreamScene(),
       announcement: createAnnouncementScene(),
-      night: createNightScene()
+      night: createNightScene(),
+      tournament: createTournamentScene()
     };
   }
   function resolveActiveScene(cfg, screenId, previewSceneId = null) {
@@ -2269,28 +2808,28 @@
     const text = (candidate || ticker.text.pl || ticker.text.ua || ticker.text.en || "").trim();
     return text;
   }
-  function renderTicker(el, ticker, lang) {
+  function renderTicker(el2, ticker, lang) {
     const body = typeof document !== "undefined" ? document.body : null;
-    if (!el) return;
+    if (!el2) return;
     const text = pickTickerText(ticker, lang);
     if (!text) {
       lastTickerSig = "";
-      el.hidden = true;
-      el.innerHTML = "";
+      el2.hidden = true;
+      el2.innerHTML = "";
       body?.classList?.remove("has-ticker");
       return;
     }
     const speed = Math.min(200, Math.max(20, Number(ticker?.speed) || 70));
     const sig = `${speed}:${text}`;
-    el.hidden = false;
+    el2.hidden = false;
     body?.classList?.add("has-ticker");
     if (sig === lastTickerSig) return;
     lastTickerSig = sig;
     const durationSec = Math.max(10, Math.min(90, Math.round((text.length * 14 + 900) / speed)));
-    el.style?.setProperty("--ticker-duration", `${durationSec}s`);
+    el2.style?.setProperty("--ticker-duration", `${durationSec}s`);
     const chunk = `<span class="tv-ticker__item">${esc(text)}</span>`;
     const groupHtml = `${chunk}${chunk}${chunk}`;
-    el.innerHTML = `<div class="tv-ticker__track"><div class="tv-ticker__group">${groupHtml}</div><div class="tv-ticker__group" aria-hidden="true">${groupHtml}</div></div>`;
+    el2.innerHTML = `<div class="tv-ticker__track"><div class="tv-ticker__group">${groupHtml}</div><div class="tv-ticker__group" aria-hidden="true">${groupHtml}</div></div>`;
   }
 
   // src/tv.ts
@@ -2335,6 +2874,9 @@
       screens: []
     };
     let lastSiteContent = null;
+    let lastTournament = null;
+    let sseAnnouncement = void 0;
+    let announceExpiryTimer = null;
     let activeSceneType = null;
     let mapLayoutSettled = false;
     let identifyTimer = null;
@@ -2382,11 +2924,28 @@
         if (identifyEl) identifyEl.hidden = true;
       }, ms);
     }
-    function triggerEnterTransition(el) {
-      if (!el || !el.classList) return;
-      el.classList.remove("tv-scene-enter");
-      void el.offsetWidth;
-      el.classList.add("tv-scene-enter");
+    function triggerEnterTransition(el2) {
+      if (!el2 || !el2.classList) return;
+      el2.classList.remove("tv-scene-enter");
+      void el2.offsetWidth;
+      el2.classList.add("tv-scene-enter");
+    }
+    function scheduleAnnouncementExpiry(ann, nowMs) {
+      if (announceExpiryTimer !== null) {
+        clearTimeout(announceExpiryTimer);
+        announceExpiryTimer = null;
+      }
+      if (!ann || previewAt) return;
+      const untilMs = Date.parse(ann.until);
+      if (!Number.isFinite(untilMs) || untilMs <= nowMs) return;
+      const delayMs = Math.min(2147483647, Math.max(50, untilMs - nowMs + 50));
+      announceExpiryTimer = setTimeout(() => {
+        announceExpiryTimer = null;
+        if (sseAnnouncement && Date.parse(sseAnnouncement.until) <= Date.now()) {
+          sseAnnouncement = void 0;
+        }
+        renderCurrentScene();
+      }, delayMs);
     }
     function renderCurrentScene() {
       const nowDate = previewAt ?? /* @__PURE__ */ new Date();
@@ -2401,6 +2960,19 @@
           nowDate,
           clubTimeZone
         );
+      }
+      const candidateAnn = sseAnnouncement !== void 0 ? sseAnnouncement : lastTvConfig.announcement ?? null;
+      const activeAnnouncement = resolveActiveAnnouncement(candidateAnn, screenId, nowDate);
+      if (!previewSceneId && activeAnnouncement) {
+        activeScene = {
+          id: "__emergency_announce__",
+          name: "",
+          type: "announcement"
+        };
+        scheduleAnnouncementExpiry(activeAnnouncement, nowDate.getTime());
+      } else if (announceExpiryTimer !== null && !activeAnnouncement) {
+        clearTimeout(announceExpiryTimer);
+        announceExpiryTimer = null;
       }
       const mod = sceneModules[activeScene.type] || sceneModules.map_promo;
       if (activeSceneType !== mod.type) {
@@ -2422,6 +2994,8 @@
         activeSlides,
         status: lastData,
         siteContent: lastSiteContent,
+        announcement: activeAnnouncement,
+        tournament: lastTournament ?? lastTvConfig.activeTournament ?? null,
         now: nowDate,
         timeZone: clubTimeZone,
         kioskCfg,
@@ -2436,6 +3010,12 @@
     function applyTvConfig(cfg) {
       if (!cfg || typeof cfg !== "object") return;
       lastTvConfig = cfg;
+      sseAnnouncement = void 0;
+      if (kioskCfg.mode === "site") {
+        lastTournament = cfg.activeTournament ?? null;
+      } else if (cfg.activeTournament !== void 0) {
+        lastTournament = cfg.activeTournament ?? null;
+      }
       if (i18n.setLangFromConfig(cfg.lang)) {
         applyStaticLocaleTexts();
       }
@@ -2534,6 +3114,24 @@
         }
       } finally {
         contentInflight = false;
+      }
+    }
+    let tournamentInflight = false;
+    async function pollTournament() {
+      if (kioskCfg.mode !== "lan" || tournamentInflight) return;
+      tournamentInflight = true;
+      try {
+        const res = await fetch(kioskCfg.tournamentUrl, {
+          cache: "no-store",
+          headers: { Accept: "application/json" }
+        });
+        if (!res.ok) return;
+        const parsed = await res.json();
+        lastTournament = parsed && typeof parsed === "object" ? parsed : null;
+        renderCurrentScene();
+      } catch {
+      } finally {
+        tournamentInflight = false;
       }
     }
     let activeEventSource = null;
@@ -2696,10 +3294,31 @@
         } catch {
         }
       });
+      es.addEventListener("announce", (ev) => {
+        try {
+          const raw = ev.data;
+          const payload = raw ? JSON.parse(raw) : null;
+          sseAnnouncement = payload && typeof payload === "object" ? payload : null;
+          if (reconnectEl) reconnectEl.hidden = true;
+          renderCurrentScene();
+        } catch {
+        }
+      });
+      es.addEventListener("tournament", (ev) => {
+        try {
+          const raw = ev.data;
+          const payload = raw ? JSON.parse(raw) : null;
+          lastTournament = payload && typeof payload === "object" ? payload : null;
+          if (reconnectEl) reconnectEl.hidden = true;
+          renderCurrentScene();
+        } catch {
+        }
+      });
     }
     void pollStatus();
     void pollTvConfig();
     void pollSiteContent();
+    void pollTournament();
     if (kioskCfg.mode === "lan") {
       connectLanEvents();
       setInterval(() => void pollStatus(), kioskCfg.pollIntervalMs);
