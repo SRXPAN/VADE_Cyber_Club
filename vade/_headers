@@ -28,12 +28,13 @@
 #   img-src      — свій сайт (/media/* включно через 'self'), фото з Imgur, data:/blob: (QR-код), пікселі GA4 і Meta
 #   media-src    — відео зі свого сайту (/media/* через 'self') та Imgur
 #   connect-src  — Google Таблиця галереї (docs.google.com → *.googleusercontent.com), GA4, Meta
-#   frame-src    — вбудована карта Google Maps
+#   frame-src    — вбудована карта Google Maps; плеєри Twitch (player.twitch.tv) і YouTube (www.youtube-nocookie.com)
+#                  для TV-сцени «stream» — лише ці два хости, кіоск сам будує URL плеєра (довільний src неможливий)
 #   frame-ancestors 'none' — сайт не можна вбудувати в чужу сторінку (захист від clickjacking)
 # УВАГА: підключили новий сервіс (TikTok Pixel, Clarity, GTM, YouTube тощо) — додайте його адреси сюди,
 # інакше браузер його заблокує. Помилки CSP видно в консолі браузера (F12 → Console).
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://www.googletagmanager.com https://connect.facebook.net; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://i.imgur.com https://*.google-analytics.com https://*.googletagmanager.com https://*.g.doubleclick.net https://www.google.com https://www.google.pl https://www.facebook.com; media-src 'self' https://i.imgur.com; connect-src 'self' https://docs.google.com https://*.googleusercontent.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://*.g.doubleclick.net https://www.google.com https://www.facebook.com https://connect.facebook.net https://fonts.googleapis.com https://fonts.gstatic.com; frame-src https://www.google.com https://maps.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://www.googletagmanager.com https://connect.facebook.net; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://i.imgur.com https://*.google-analytics.com https://*.googletagmanager.com https://*.g.doubleclick.net https://www.google.com https://www.google.pl https://www.facebook.com; media-src 'self' https://i.imgur.com; connect-src 'self' https://docs.google.com https://*.googleusercontent.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://*.g.doubleclick.net https://www.google.com https://www.facebook.com https://connect.facebook.net https://fonts.googleapis.com https://fonts.gstatic.com; frame-src https://www.google.com https://maps.google.com https://player.twitch.tv https://www.youtube-nocookie.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
   Content-Security-Policy-Report-Only: require-trusted-types-for 'script';
   X-Frame-Options: DENY
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
