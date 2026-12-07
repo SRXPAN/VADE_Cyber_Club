@@ -24,9 +24,13 @@ var LANDMARK_KINDS = [
   "exit",
   "reception",
   "wc",
+  "stairs",
   "bar",
+  "fridge",
   "sofa",
+  "pouf",
   "console",
+  "playstation",
   "server",
   "extinguisher"
 ];

@@ -884,6 +884,9 @@
         bar: { pl: "Bar", en: "Bar", uk: "\u0411\u0430\u0440", ru: "\u0411\u0430\u0440" },
         lounge: { pl: "Strefa relaksu", en: "Lounge", uk: "\u0417\u043E\u043D\u0430 \u0432\u0456\u0434\u043F\u043E\u0447\u0438\u043D\u043A\u0443", ru: "\u0417\u043E\u043D\u0430 \u043E\u0442\u0434\u044B\u0445\u0430" },
         console: { pl: "Konsola", en: "Console", uk: "\u041A\u043E\u043D\u0441\u043E\u043B\u044C", ru: "\u041A\u043E\u043D\u0441\u043E\u043B\u044C" },
+        stairs: { pl: "Schody", en: "Stairs", uk: "\u0421\u0445\u043E\u0434\u0438", ru: "\u041B\u0435\u0441\u0442\u043D\u0438\u0446\u0430" },
+        playstation: "PS5",
+        fridge: { pl: "Lod\xF3wka", en: "Fridge", uk: "\u0425\u043E\u043B\u043E\u0434\u0438\u043B\u044C\u043D\u0438\u043A", ru: "\u0425\u043E\u043B\u043E\u0434\u0438\u043B\u044C\u043D\u0438\u043A" },
         regular: "Regular",
         stream: "Stream"
       },
@@ -1375,13 +1378,44 @@
             <path d="M 0 -5 V -9 M -3 -9 H 4 M 2 -7 C 7 -7 8 -3 8 1"/>
           </g>`;
         break;
+      case "stairs":
+        glyph = `
+          <g class="map-landmark__ico">
+            <path d="M -12 12 H -6 V 6 H 0 V 0 H 6 V -6 H 12"/>
+            <path d="M -12 12 V -12 H 12" stroke-opacity="0.35"/>
+          </g>`;
+        textLabel = caption("stairs");
+        break;
+      case "playstation":
+        glyph = `
+          <g class="map-landmark__ico">
+            <rect x="-13" y="-12" width="26" height="15" rx="2.5"/>
+            <path d="M -5 7 H 5"/>
+            <path d="M -2 -8 L 3 -4.5 L -2 -1 Z"/>
+          </g>`;
+        textLabel = caption("playstation");
+        break;
+      case "pouf":
+        glyph = `
+          <g class="map-landmark__ico">
+            <ellipse cx="0" cy="-5" rx="9" ry="3.5"/>
+            <path d="M -9 -5 V 6 A 9 3.5 0 0 0 9 6 V -5"/>
+          </g>`;
+        break;
+      case "fridge":
+        glyph = `
+          <g class="map-landmark__ico">
+            <rect x="-8" y="-13" width="16" height="26" rx="2.5"/>
+            <path d="M -8 -3 H 8 M -4 -9 V -6 M -4 1 V 6"/>
+          </g>`;
+        break;
       default:
         return "";
     }
     return `
       <g class="map-landmark map-landmark--${esc(m.kind)}" transform="translate(${mx}, ${my})" aria-hidden="true">
         <g${rotAttr}>${glyph}</g>
-        ${textLabel ? `<text x="0" y="22" text-anchor="middle" class="map-landmark__label${textAccent ? " map-landmark__label--accent" : ""}">${esc(textLabel)}</text>` : ""}
+        ${textLabel ? `<text x="0" y="${rot === 180 ? -24 : 22}" text-anchor="middle" class="map-landmark__label${textAccent ? " map-landmark__label--accent" : ""}">${esc(textLabel)}</text>` : ""}
       </g>`;
   }
   function renderDynamicSvg(layout, byNum, opts = {}) {
@@ -2892,6 +2926,9 @@
         bar: i18n.ui("availability.map.bar"),
         lounge: i18n.ui("availability.map.lounge"),
         console: i18n.ui("availability.map.console"),
+        stairs: i18n.ui("availability.map.stairs"),
+        playstation: i18n.ui("availability.map.playstation"),
+        fridge: i18n.ui("availability.map.fridge"),
         regular: i18n.ui("availability.map.regular"),
         stream: i18n.ui("availability.map.stream"),
         mapAria: i18n.ui("availability.map.label")
@@ -3006,6 +3043,19 @@
         mapReady: mapLayoutSettled,
         qrApi: QR
       });
+      notifyEmbedderReady();
+    }
+    let embedderNotified = false;
+    function notifyEmbedderReady() {
+      if (embedderNotified) return;
+      embedderNotified = true;
+      try {
+        const parentWin = typeof window !== "undefined" ? window.parent : null;
+        if (parentWin && parentWin !== window && typeof parentWin.postMessage === "function") {
+          parentWin.postMessage({ type: "vade-kiosk-ready", screen: screenId }, "*");
+        }
+      } catch {
+      }
     }
     function applyTvConfig(cfg) {
       if (!cfg || typeof cfg !== "object") return;

@@ -765,3 +765,39 @@ test("vade/club-map.js escapes hostile layout texts, colors and captions (no inj
     assert.equal(/\bstyle\s*=/i.test(svg), false);
   }
 });
+
+test("sanitizeMapLayout preserves stairs, playstation, pouf, fridge and club-map renders them", () => {
+  const input = {
+    version: 1,
+    cols: 12,
+    rows: 8,
+    pcs: [{ id: 1, x: 1, y: 1 }],
+    walls: [],
+    landmarks: [
+      { id: "l1", kind: "stairs", x: 10, y: 5, rot: 0 },
+      { id: "l2", kind: "playstation", x: 9, y: 6, rot: 0 },
+      { id: "l3", kind: "pouf", x: 8, y: 6, rot: 0 },
+      { id: "l4", kind: "fridge", x: 8, y: 4, rot: 0 },
+    ],
+    labels: [],
+    zones: [],
+  };
+  const clean = sanitizeMapLayout(input);
+  assert.ok(clean);
+  assert.deepEqual(
+    clean.landmarks.map((m) => m.kind),
+    ["stairs", "playstation", "pouf", "fridge"],
+  );
+
+  const M = loadClubMapInSandbox();
+  assert.equal(M.setLayout(clean), true);
+  const svg = M.renderSvg(M.indexPcs([{ id: "vade:1", pos: 1, state: "free" }]), {
+    interactive: true,
+    labels: { stairs: "Сходи", playstation: "PS5" },
+  });
+  for (const kind of ["stairs", "playstation", "pouf", "fridge"]) {
+    assert.ok(svg.includes(`map-landmark--${kind}`), `missing landmark ${kind}`);
+  }
+  assert.ok(svg.includes("Сходи"));
+  assert.ok(svg.includes("PS5"));
+});
