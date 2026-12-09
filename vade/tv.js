@@ -1913,6 +1913,133 @@
     };
   }
 
+  // ../protocol/src/mapLayout.ts
+  var LANDMARK_KINDS = [
+    "entrance",
+    "exit",
+    "reception",
+    "wc",
+    "stairs",
+    "bar",
+    "fridge",
+    "sofa",
+    "pouf",
+    "console",
+    "playstation",
+    "server",
+    "extinguisher"
+  ];
+  var MAX_MAP_LAYOUT_BYTES = 256 * 1024;
+  var cellKey = (x, y) => `${x},${y}`;
+  function zoneHasCells(z) {
+    return Array.isArray(z.cells) && z.cells.length > 0;
+  }
+  function zoneCells(z) {
+    if (zoneHasCells(z)) return z.cells.map(([x, y]) => [x, y]);
+    const out = [];
+    for (let y = z.y; y < z.y + z.h; y++) for (let x = z.x; x < z.x + z.w; x++) out.push([x, y]);
+    return out;
+  }
+  function zoneContainsCell(z, x, y) {
+    if (x < z.x || x >= z.x + z.w || y < z.y || y >= z.y + z.h) return false;
+    if (!zoneHasCells(z)) return true;
+    return z.cells.some(([cx, cy]) => cx === x && cy === y);
+  }
+  function zoneTagPoint(z) {
+    if (typeof z.tagX === "number" && typeof z.tagY === "number" && Number.isFinite(z.tagX) && Number.isFinite(z.tagY)) {
+      return { x: z.tagX, y: z.tagY };
+    }
+    if (zoneHasCells(z)) {
+      let best = z.cells[0];
+      for (const c of z.cells) if (c[1] < best[1] || c[1] === best[1] && c[0] < best[0]) best = c;
+      return { x: best[0], y: best[1] };
+    }
+    return { x: z.x, y: z.y };
+  }
+  var round2 = (v) => Math.round(v * 100) / 100;
+  function zoneOutlinePath(z, cell, inset = 4, radius = 10) {
+    const cells = zoneCells(z);
+    const set = new Set(cells.map(([x, y]) => cellKey(x, y)));
+    const has = (x, y) => set.has(cellKey(x, y));
+    const outs = /* @__PURE__ */ new Map();
+    const add = (a, b) => {
+      const k = cellKey(a[0], a[1]);
+      const list = outs.get(k);
+      if (list) list.push(b);
+      else outs.set(k, [b]);
+    };
+    for (const [x, y] of cells) {
+      if (!has(x, y - 1)) add([x, y], [x + 1, y]);
+      if (!has(x + 1, y)) add([x + 1, y], [x + 1, y + 1]);
+      if (!has(x, y + 1)) add([x + 1, y + 1], [x, y + 1]);
+      if (!has(x - 1, y)) add([x, y + 1], [x, y]);
+    }
+    const dirOf = (a, b) => [Math.sign(b[0] - a[0]), Math.sign(b[1] - a[1])];
+    const loops = [];
+    for (; ; ) {
+      let startKey = null;
+      for (const [k, list] of outs) {
+        if (list.length) {
+          startKey = k;
+          break;
+        }
+      }
+      if (startKey === null) break;
+      const start = startKey.split(",").map(Number);
+      const loop = [start];
+      let cur = start;
+      let prev = null;
+      for (let guard = 0; guard < 1e5; guard++) {
+        const list = outs.get(cellKey(cur[0], cur[1]));
+        if (!list || !list.length) break;
+        let idx = 0;
+        if (list.length > 1 && prev) {
+          const right = [-prev[1], prev[0]];
+          const found = list.findIndex((p) => {
+            const d2 = dirOf(cur, p);
+            return d2[0] === right[0] && d2[1] === right[1];
+          });
+          if (found >= 0) idx = found;
+        }
+        const next = list.splice(idx, 1)[0];
+        prev = dirOf(cur, next);
+        cur = next;
+        if (cur[0] === start[0] && cur[1] === start[1]) break;
+        loop.push(cur);
+      }
+      const simple = loop.filter((v, i) => {
+        const p = loop[(i - 1 + loop.length) % loop.length];
+        const q = loop[(i + 1) % loop.length];
+        const a = dirOf(p, v);
+        const b = dirOf(v, q);
+        return a[0] !== b[0] || a[1] !== b[1];
+      });
+      if (simple.length >= 4) loops.push(simple);
+    }
+    let d = "";
+    for (const loop of loops) {
+      const n = loop.length;
+      const pts = loop.map((v, i) => {
+        const din = dirOf(loop[(i - 1 + n) % n], v);
+        const dout = dirOf(v, loop[(i + 1) % n]);
+        return [v[0] * cell + inset * (-din[1] - dout[1]), v[1] * cell + inset * (din[0] + dout[0])];
+      });
+      pts.forEach((v, i) => {
+        const p = pts[(i - 1 + n) % n];
+        const q = pts[(i + 1) % n];
+        const lin = Math.hypot(v[0] - p[0], v[1] - p[1]);
+        const lout = Math.hypot(q[0] - v[0], q[1] - v[1]);
+        const r = Math.max(0, Math.min(radius, lin / 2, lout / 2));
+        const a = [v[0] - (v[0] - p[0]) / (lin || 1) * r, v[1] - (v[1] - p[1]) / (lin || 1) * r];
+        const b = [v[0] + (q[0] - v[0]) / (lout || 1) * r, v[1] + (q[1] - v[1]) / (lout || 1) * r];
+        d += `${i === 0 ? "M" : "L"}${round2(a[0])} ${round2(a[1])}Q${round2(v[0])} ${round2(v[1])} ${round2(b[0])} ${round2(b[1])}`;
+      });
+      d += "Z";
+    }
+    return d;
+  }
+  var PUBLIC_LANDMARK_KINDS = new Set(LANDMARK_KINDS.filter((k) => k !== "server"));
+
   // src/mapRenderer.ts
   var CELL = 60;
   var HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -1973,7 +2100,11 @@
       walls: (raw.walls || []).filter((w) => w && Number.isFinite(w.x1) && Number.isFinite(w.y1) && Number.isFinite(w.x2) && Number.isFinite(w.y2)).map((w) => ({ x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 })),
       landmarks: (raw.landmarks || []).filter((m) => m && typeof m.kind === "string" && Number.isFinite(m.x) && Number.isFinite(m.y)).map((m) => ({ kind: m.kind, x: m.x, y: m.y, rot: m.rot })),
       labels: (raw.labels || []).filter((l) => l && typeof l.text === "string" && l.text.trim() && Number.isFinite(l.x) && Number.isFinite(l.y)).map((l) => ({ text: l.text, x: l.x, y: l.y, zone: str(l.zone) })),
-      zones: (raw.zones || []).filter((z) => z && Number.isFinite(z.x) && Number.isFinite(z.y) && Number.isFinite(z.w) && Number.isFinite(z.h)).map((z) => ({ name: str(z.name), x: z.x, y: z.y, w: z.w, h: z.h, color: str(z.color) }))
+      zones: (raw.zones || []).filter((z) => z && Number.isFinite(z.x) && Number.isFinite(z.y) && Number.isFinite(z.w) && Number.isFinite(z.h)).map((z) => {
+        const cells = Array.isArray(z.cells) ? z.cells.filter((c) => Array.isArray(c) && Number.isInteger(c[0]) && Number.isInteger(c[1])).slice(0, 1024) : [];
+        const tag = Number.isFinite(z.tagX) && Number.isFinite(z.tagY) ? { tagX: z.tagX, tagY: z.tagY } : {};
+        return { name: str(z.name), x: z.x, y: z.y, w: z.w, h: z.h, color: str(z.color), ...cells.length ? { cells } : {}, ...tag };
+      })
     };
   }
   function pickLayout(data) {
@@ -2135,10 +2266,15 @@
       const zy = z.y * CELL + 4;
       const zw = Math.max(CELL - 8, z.w * CELL - 8);
       const zh = Math.max(CELL - 8, z.h * CELL - 8);
+      const paint = `fill="${color}" fill-opacity="0.12" stroke="${color}" stroke-opacity="0.65" stroke-width="1.5"`;
+      const shape = zoneHasCells(z) ? `<path class="map-zbox__dyn-rect" d="${zoneOutlinePath(z, CELL, 4, 10)}" fill-rule="evenodd" ${paint}/>` : `<rect class="map-zbox__dyn-rect" x="${zx}" y="${zy}" width="${zw}" height="${zh}" rx="10" ${paint}/>`;
+      const tag = zoneTagPoint(z);
+      const tx = tag.x * CELL + 4;
+      const ty = tag.y * CELL + 4;
       return `
           <g class="map-zbox map-zbox--dyn" aria-hidden="true">
-            <rect class="map-zbox__dyn-rect" x="${zx}" y="${zy}" width="${zw}" height="${zh}" rx="10" fill="${color}" fill-opacity="0.12" stroke="${color}" stroke-opacity="0.65" stroke-width="1.5"/>
-            ${z.name ? `<text class="map-zbox__dyn-label" x="${zx + 10}" y="${zy + 16}" fill="${color}">${esc(z.name)}</text>` : ""}
+            ${shape}
+            ${z.name ? `<text class="map-zbox__dyn-label" x="${tx + 10}" y="${ty + 16}" fill="${color}">${esc(z.name)}</text>` : ""}
           </g>`;
     }).join("");
     const wallsHtml = layout.walls.map(
@@ -2151,9 +2287,7 @@
     const landmarksHtml = layout.landmarks.map((m) => renderLandmark(m, labels)).join("");
     const stationsHtml = layout.pcs.map((slot) => {
       const pc = byNum.get(slot.id);
-      const inStreamZone = layout.zones.some(
-        (z) => /stream/i.test(z.name || "") && slot.x >= z.x && slot.x < z.x + z.w && slot.y >= z.y && slot.y < z.y + z.h
-      );
+      const inStreamZone = layout.zones.some((z) => /stream/i.test(z.name || "") && zoneContainsCell(z, slot.x, slot.y));
       const isStream = inStreamZone || /stream/i.test(pc?.zone || "");
       return renderPcStation(slot.id, slot.x * CELL + CELL / 2, slot.y * CELL + CELL / 2, pc, isStream);
     }).join("");

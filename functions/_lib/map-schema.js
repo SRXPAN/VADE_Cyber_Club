@@ -55,6 +55,7 @@ var MAP_LIMITS = {
   maxLandmarks: 200,
   maxLabels: 200,
   maxZones: 50,
+  maxZoneCells: 1024,
   maxLabelLength: 40,
   maxZoneNameLength: 40
 };
@@ -69,6 +70,7 @@ var PUBLIC_MAP_LIMITS = {
   maxLandmarks: 200,
   maxLabels: 200,
   maxZones: 50,
+  maxZoneCells: 1024,
   maxLabelLength: 40,
   maxZoneNameLength: 40
 };
@@ -76,6 +78,56 @@ var num = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
 var clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 var half = (v) => Math.round(v * 2) / 2;
 var HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+var cellKey = (x, y) => `${x},${y}`;
+function normalizeZoneCells(raw, cols, rows, max = MAP_LIMITS.maxZoneCells) {
+  if (!Array.isArray(raw)) return null;
+  const seen = /* @__PURE__ */ new Set();
+  const cells = [];
+  for (const c of raw) {
+    if (!Array.isArray(c) || c.length < 2) continue;
+    const x = num(c[0]);
+    const y = num(c[1]);
+    if (x === null || y === null || !Number.isInteger(x) || !Number.isInteger(y)) continue;
+    if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+    const k = cellKey(x, y);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    cells.push([x, y]);
+    if (cells.length >= max) break;
+  }
+  if (!cells.length) return null;
+  cells.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const [x, y] of cells) {
+    x0 = Math.min(x0, x);
+    y0 = Math.min(y0, y);
+    x1 = Math.max(x1, x);
+    y1 = Math.max(y1, y);
+  }
+  const box = { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  return cells.length === box.w * box.h ? box : { ...box, cells };
+}
+function zoneShapeOf(z, cols, rows, maxCells) {
+  const fromCells = z.cells !== void 0 ? normalizeZoneCells(z.cells, cols, rows, maxCells) : null;
+  if (fromCells) return fromCells;
+  const x = num(z.x);
+  const y = num(z.y);
+  const w = num(z.w);
+  const h = num(z.h);
+  if (x === null || y === null || w === null || h === null) return null;
+  const zx = Math.round(clamp(x, 0, cols - 1));
+  const zy = Math.round(clamp(y, 0, rows - 1));
+  return { x: zx, y: zy, w: Math.round(clamp(w, 1, cols - zx)), h: Math.round(clamp(h, 1, rows - zy)) };
+}
+function zoneTagOf(z, cols, rows) {
+  const tx = num(z.tagX);
+  const ty = num(z.tagY);
+  if (tx === null || ty === null) return {};
+  return { tagX: half(clamp(tx, 0, cols - 1)), tagY: half(clamp(ty, 0, rows - 0.5)) };
+}
 var PUBLIC_TEXT_STRIP_RE = /[\u0000-\u001f\u007f\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 var PUBLIC_TEXT_MAX = 40;
 function cleanPublicMapText(v) {
@@ -102,10 +154,10 @@ function sanitizePublicMapLayout(input) {
     if (id === null || x === null || y === null || !Number.isInteger(id) || id < 1 || id > L.maxPcId || pcIds.has(id)) continue;
     const cx = Math.round(clamp(x, 0, cols - 1));
     const cy = Math.round(clamp(y, 0, rows - 1));
-    const cellKey = `${cx},${cy}`;
-    if (cells.has(cellKey)) continue;
+    const cellKey2 = `${cx},${cy}`;
+    if (cells.has(cellKey2)) continue;
     pcIds.add(id);
-    cells.add(cellKey);
+    cells.add(cellKey2);
     pcs.push({ id, x: cx, y: cy });
     if (pcs.length >= L.maxPcs) break;
   }
@@ -149,18 +201,11 @@ function sanitizePublicMapLayout(input) {
   }
   const zones = [];
   for (const z of arr(src.zones)) {
-    const x = num(z.x);
-    const y = num(z.y);
-    const w = num(z.w);
-    const h = num(z.h);
-    if (x === null || y === null || w === null || h === null) continue;
-    const zx = Math.round(clamp(x, 0, cols - 1));
-    const zy = Math.round(clamp(y, 0, rows - 1));
-    const zw = Math.round(clamp(w, 1, cols - zx));
-    const zh = Math.round(clamp(h, 1, rows - zy));
+    const shape = zoneShapeOf(z, cols, rows, L.maxZoneCells);
+    if (!shape) continue;
     const name = looksLikeWifi(z.name) ? "" : cleanPublicMapText(z.name);
     const color = typeof z.color === "string" && HEX_COLOR.test(z.color.trim()) ? z.color.trim().toLowerCase() : ZONE_COLORS[0].value;
-    zones.push({ name, x: zx, y: zy, w: zw, h: zh, color });
+    zones.push({ name, ...shape, color, ...zoneTagOf(z, cols, rows) });
     if (zones.length >= L.maxZones) break;
   }
   return { version: 1, cols, rows, pcs, walls, landmarks, labels, zones };
