@@ -218,7 +218,6 @@
     "stars",
     "cyber"
   ];
-  var TV_ANIMATED_THEMES = TV_SEASONAL_THEMES.filter((t) => t !== "none" && t !== "auto");
   var TV_LIMITS = {
     maxSlides: 8,
     maxQrCards: 4,
