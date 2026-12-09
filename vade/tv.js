@@ -197,6 +197,28 @@
     "night",
     "tournament"
   ];
+  var TV_SEASONAL_THEMES = [
+    "none",
+    "auto",
+    "snow",
+    "christmas",
+    "newyear",
+    "valentine",
+    "womensday",
+    "easter",
+    "spring",
+    "summer",
+    "autumn",
+    "halloween",
+    "ukraine",
+    "poland",
+    "confetti",
+    "balloons",
+    "lanterns",
+    "stars",
+    "cyber"
+  ];
+  var TV_ANIMATED_THEMES = TV_SEASONAL_THEMES.filter((t) => t !== "none" && t !== "auto");
   var TV_LIMITS = {
     maxSlides: 8,
     maxQrCards: 4,
@@ -304,7 +326,22 @@
     return set.size > 0 ? [...set].sort((a, b) => a - b) : void 0;
   }
   function sanitizeSeasonalTheme(raw) {
-    return raw === "none" || raw === "snow" || raw === "halloween" ? raw : void 0;
+    return typeof raw === "string" && TV_SEASONAL_THEMES.includes(raw) ? raw : void 0;
+  }
+  function sanitizeTvHud(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+    const src = raw;
+    return {
+      showClock: src.showClock === true,
+      showFreeCount: src.showFreeCount === true,
+      showBusyCount: src.showBusyCount === true
+    };
+  }
+  function resolveTvHud(config, scene) {
+    const hud = sanitizeTvHud(config?.hud);
+    if (hud) return { clock: hud.showClock, free: hud.showFreeCount, busy: hud.showBusyCount };
+    const legacyCounters = scene?.options?.largeCounters === true;
+    return { clock: false, free: legacyCounters, busy: legacyCounters };
   }
   function sanitizeAnnouncementOverlay(raw, publicOnly = false) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -404,6 +441,71 @@
     } catch {
       return tz === WARSAW_TIMEZONE ? { day: d.getUTCDay(), prevDay: (d.getUTCDay() + 6) % 7, minute: d.getUTCHours() * 60 + d.getUTCMinutes() } : getWallClockInTz(nowMs, WARSAW_TIMEZONE);
     }
+  }
+  function getClubDateInTz(nowMs, tz) {
+    const d = new Date(nowMs);
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(d);
+      const get = (type) => Number(parts.find((p) => p.type === type)?.value);
+      const year = get("year");
+      const month = get("month");
+      const day = get("day");
+      if ([year, month, day].every(Number.isFinite)) return { year, month, day };
+    } catch {
+      if (tz !== WARSAW_TIMEZONE) return getClubDateInTz(nowMs, WARSAW_TIMEZONE);
+    }
+    return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
+  }
+  function westernEaster(year) {
+    const a = year % 19;
+    const b = Math.floor(year / 100);
+    const c = year % 100;
+    const d = Math.floor(b / 4);
+    const e = b % 4;
+    const f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3);
+    const h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4);
+    const k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const n = h + l - 7 * m + 114;
+    return { month: Math.floor(n / 31), day: n % 31 + 1 };
+  }
+  function orthodoxEaster(year) {
+    const a = year % 4;
+    const b = year % 7;
+    const c = year % 19;
+    const d = (19 * c + 15) % 30;
+    const e = (2 * a + 4 * b - d + 34) % 7;
+    const n = d + e + 114;
+    const julian = Date.UTC(year, Math.floor(n / 31) - 1, n % 31 + 1);
+    const g = new Date(julian + 13 * 864e5);
+    return { month: g.getUTCMonth() + 1, day: g.getUTCDate() };
+  }
+  function daysFromEaster(date, sunday) {
+    return Math.round((Date.UTC(date.year, date.month - 1, date.day) - Date.UTC(date.year, sunday.month - 1, sunday.day)) / 864e5);
+  }
+  function autoSeasonalTheme(now = /* @__PURE__ */ new Date(), tz = WARSAW_TIMEZONE) {
+    const date = getClubDateInTz(toNowMs(now), tz || WARSAW_TIMEZONE);
+    const { month: m, day: d } = date;
+    const md = m * 100 + d;
+    if (md >= 1230 || md <= 102) return "newyear";
+    if (md >= 1218 && md <= 1229) return "christmas";
+    if (md >= 212 && md <= 214) return "valentine";
+    if (md === 307 || md === 308) return "womensday";
+    for (const sunday of [westernEaster(date.year), orthodoxEaster(date.year)]) {
+      const diff = daysFromEaster(date, sunday);
+      if (diff >= -3 && diff <= 1) return "easter";
+    }
+    if (md === 502 || md === 503 || md === 1110 || md === 1111) return "poland";
+    if (md === 823 || md === 824) return "ukraine";
+    if (md === 601) return "balloons";
+    if (md >= 1025 && md <= 1031) return "halloween";
+    if (m === 12 || m <= 2) return "snow";
+    if (m <= 5) return "spring";
+    if (m <= 8) return "summer";
+    return "autumn";
   }
   function matchesDayTimeWindow(days, fromStr, toStr, day, prevDay, minute) {
     const fromMin = parseHHMM(fromStr);
@@ -515,7 +617,8 @@
     }
     if (!activeScene && screenRec?.sceneId) activeScene = sceneById.get(screenRec.sceneId);
     if (!activeScene) activeScene = scenes[0];
-    const theme = sanitizeSeasonalTheme(screenRec?.seasonalTheme) ?? sanitizeSeasonalTheme(config?.seasonalTheme) ?? "none";
+    const chosen = sanitizeSeasonalTheme(screenRec?.seasonalTheme) ?? sanitizeSeasonalTheme(config?.seasonalTheme) ?? "none";
+    const theme = chosen === "auto" ? autoSeasonalTheme(nowMs, tz) : chosen;
     return {
       screenId: cleanId,
       scene: activeScene,
@@ -621,12 +724,622 @@
   }
 
   // src/effects/seasonalCanvas.ts
-  var MAX_PARTICLES = 54;
   var FPS_THRESHOLD = 30;
   var WARMUP_MS = 1500;
   var LOW_FPS_WINDOWS_TO_STOP = 2;
+  var MAX_SHORT_LIVED = 160;
+  var TAU = Math.PI * 2;
+  var rand = (a, b) => a + Math.random() * (b - a);
+  var pick = (xs) => xs[Math.floor(Math.random() * xs.length)];
+  var rgba = (rgb, a) => `rgba(${rgb}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+  function blank() {
+    return { x: 0, y: 0, vx: 0, vy: 0, r: 1, rot: 0, vr: 0, phase: 0, sway: 0, alpha: 1, color: "255, 255, 255", color2: "255, 255, 255", kind: 0, life: Infinity, maxLife: Infinity, gravity: 0 };
+  }
+  function fall(p, w, h, initial, vy, size) {
+    p.r = rand(size[0], size[1]);
+    p.x = rand(0, w);
+    p.y = initial ? rand(0, h) : rand(-60, -p.r * 2);
+    p.vy = rand(vy[0], vy[1]);
+    p.vx = rand(-12, 12);
+    p.phase = rand(0, TAU);
+    p.rot = rand(0, TAU);
+    p.life = Infinity;
+  }
+  function rise(p, w, h, initial, vy, size) {
+    p.r = rand(size[0], size[1]);
+    p.x = rand(0, w);
+    p.y = initial ? rand(0, h) : h + rand(p.r * 2, 80);
+    p.vy = -rand(vy[0], vy[1]);
+    p.vx = rand(-8, 8);
+    p.phase = rand(0, TAU);
+    p.rot = 0;
+    p.life = Infinity;
+  }
+  function circle(c, x, y, r) {
+    c.beginPath();
+    c.arc(x, y, r, 0, TAU);
+    c.fill();
+  }
+  function star(c, r, points = 5, inner = 0.45) {
+    c.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const rr = i % 2 === 0 ? r : r * inner;
+      const a = i * Math.PI / points - Math.PI / 2;
+      if (i === 0) c.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      else c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    c.closePath();
+    c.fill();
+  }
+  function heart(c, s) {
+    c.beginPath();
+    c.moveTo(0, s * 0.7);
+    c.bezierCurveTo(-s * 1.2, -s * 0.1, -s * 0.6, -s * 1, 0, -s * 0.35);
+    c.bezierCurveTo(s * 0.6, -s * 1, s * 1.2, -s * 0.1, 0, s * 0.7);
+    c.closePath();
+    c.fill();
+  }
+  function petal(c, r, width = 0.9) {
+    c.beginPath();
+    c.moveTo(0, -r);
+    c.quadraticCurveTo(r * width, -r * 0.2, 0, r);
+    c.quadraticCurveTo(-r * width, -r * 0.2, 0, -r);
+    c.closePath();
+    c.fill();
+  }
+  function snowflake(c, r) {
+    c.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = i * Math.PI / 3;
+      c.moveTo(0, 0);
+      c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    c.stroke();
+  }
+  var SNOW = {
+    count: 70,
+    spawn(p, w, h, initial) {
+      fall(p, w, h, initial, [26, 70], [1.6, 4.2]);
+      p.sway = 14;
+      p.alpha = rand(0.35, 0.85);
+      p.color = "235, 245, 255";
+    },
+    draw(c, p) {
+      c.fillStyle = rgba(p.color, p.alpha);
+      circle(c, p.x, p.y, p.r);
+    }
+  };
+  var GARLAND = ["255, 70, 70", "80, 220, 110", "255, 205, 60", "90, 160, 255", "255, 120, 220"];
+  var CHRISTMAS = {
+    count: 60,
+    spawn(p, w, h, initial) {
+      p.kind = Math.random() < 0.72 ? 0 : 1;
+      if (p.kind === 0) {
+        fall(p, w, h, initial, [24, 58], [5, 11]);
+        p.color = "240, 248, 255";
+        p.alpha = rand(0.45, 0.9);
+        p.vr = rand(-0.6, 0.6);
+      } else {
+        fall(p, w, h, initial, [16, 34], [7, 14]);
+        p.color = "255, 214, 92";
+        p.alpha = rand(0.6, 0.95);
+        p.vr = rand(-0.4, 0.4);
+      }
+      p.sway = 12;
+    },
+    draw(c, p) {
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(p.rot);
+      if (p.kind === 0) {
+        c.strokeStyle = rgba(p.color, p.alpha);
+        c.lineWidth = Math.max(1, p.r / 4);
+        snowflake(c, p.r);
+      } else {
+        c.fillStyle = rgba(p.color, p.alpha * (0.6 + 0.4 * Math.sin(p.phase * 2.5)));
+        star(c, p.r);
+      }
+      c.restore();
+    },
+    background(c, w, _h, t) {
+      const spans = Math.max(3, Math.round(w / 420));
+      const spanW = w / spans;
+      const sag = Math.min(46, spanW * 0.1);
+      const top = 6;
+      const yAt = (x) => {
+        const u = x % spanW / spanW;
+        return top + sag * 4 * u * (1 - u);
+      };
+      c.strokeStyle = "rgba(40, 60, 40, 0.85)";
+      c.lineWidth = 2;
+      c.beginPath();
+      for (let x = 0; x <= w; x += 12) {
+        if (x === 0) c.moveTo(x, yAt(x));
+        else c.lineTo(x, yAt(x));
+      }
+      c.stroke();
+      const step = Math.max(48, spanW / 7);
+      let i = 0;
+      for (let x = step / 2; x < w; x += step, i++) {
+        const y = yAt(x) + 9;
+        const glow = 0.45 + 0.55 * Math.max(0, Math.sin(t * 2.6 + i * 1.7));
+        const col = GARLAND[i % GARLAND.length];
+        c.fillStyle = rgba(col, 0.18 * glow);
+        circle(c, x, y, 16);
+        c.fillStyle = rgba(col, 0.35 + 0.65 * glow);
+        c.beginPath();
+        c.ellipse(x, y, 5.5, 8, 0, 0, TAU);
+        c.fill();
+      }
+    }
+  };
+  var FIREWORK_COLORS = ["255, 214, 92", "255, 90, 90", "90, 200, 255", "170, 120, 255", "120, 255, 160", "255, 150, 60", "255, 255, 255"];
+  var NEWYEAR = {
+    count: 34,
+    additive: true,
+    spawn(p, w, h, initial) {
+      fall(p, w, h, initial, [40, 90], [5, 9]);
+      p.color = pick(["255, 214, 92", "230, 230, 240", "255, 190, 80"]);
+      p.alpha = rand(0.4, 0.8);
+      p.vr = rand(-4, 4);
+      p.sway = 20;
+    },
+    draw(c, p) {
+      if (p.life !== Infinity) {
+        const a = Math.max(0, p.life / p.maxLife);
+        c.strokeStyle = rgba(p.color, a * 0.8);
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.moveTo(p.x - p.vx * 0.09, p.y - p.vy * 0.09);
+        c.lineTo(p.x, p.y);
+        c.stroke();
+        c.fillStyle = rgba(p.color, a);
+        circle(c, p.x, p.y, p.r);
+        return;
+      }
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(p.rot);
+      c.scale(1, Math.cos(p.phase * 3));
+      c.fillStyle = rgba(p.color, p.alpha);
+      c.fillRect(-p.r, -p.r * 0.4, p.r * 2, p.r * 0.8);
+      c.restore();
+    },
+    emit(e, dt, w, h) {
+      e.timer -= dt;
+      if (e.timer > 0 || e.count() > MAX_SHORT_LIVED - 48) return;
+      e.timer = rand(0.6, 1.5);
+      const cx = rand(w * 0.12, w * 0.88);
+      const cy = rand(h * 0.1, h * 0.5);
+      const color = pick(FIREWORK_COLORS);
+      const n = 36 + Math.floor(Math.random() * 12);
+      const speed = rand(150, 270);
+      for (let i = 0; i < n; i++) {
+        const a = i / n * TAU + rand(-0.05, 0.05);
+        const v = speed * rand(0.55, 1);
+        const p = blank();
+        p.x = cx;
+        p.y = cy;
+        p.vx = Math.cos(a) * v;
+        p.vy = Math.sin(a) * v;
+        p.r = rand(2, 3.4);
+        p.color = Math.random() < 0.2 ? "255, 255, 255" : color;
+        p.life = p.maxLife = rand(1.1, 1.8);
+        p.gravity = 95;
+        e.push(p);
+      }
+    }
+  };
+  var VALENTINE = {
+    count: 34,
+    spawn(p, w, h, initial) {
+      rise(p, w, h, initial, [28, 66], [12, 26]);
+      p.color = pick(["255, 77, 109", "255, 133, 161", "255, 182, 193", "230, 57, 70"]);
+      p.alpha = rand(0.45, 0.85);
+      p.sway = 22;
+    },
+    draw(c, p) {
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(Math.sin(p.phase) * 0.3);
+      c.fillStyle = rgba(p.color, p.alpha);
+      heart(c, p.r);
+      c.restore();
+    }
+  };
+  var WOMENSDAY = {
+    count: 42,
+    spawn(p, w, h, initial) {
+      fall(p, w, h, initial, [20, 46], [10, 20]);
+      p.kind = Math.random() < 0.6 ? 0 : 1;
+      p.color = p.kind === 0 ? pick(["255, 120, 170", "255, 160, 200", "235, 70, 120", "255, 200, 220"]) : pick(["255, 220, 60", "250, 200, 40"]);
+      p.color2 = "255, 236, 140";
+      p.alpha = rand(0.55, 0.9);
+      p.vr = rand(-1, 1);
+      p.sway = 18;
+    },
+    draw(c, p) {
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(p.rot);
+      if (p.kind === 0) {
+        c.fillStyle = rgba(p.color, p.alpha);
+        for (let i = 0; i < 5; i++) {
+          c.rotate(TAU / 5);
+          c.beginPath();
+          c.ellipse(0, -p.r * 0.55, p.r * 0.34, p.r * 0.55, 0, 0, TAU);
+          c.fill();
+        }
+        c.fillStyle = rgba(p.color2, p.alpha);
+        circle(c, 0, 0, p.r * 0.22);
+      } else {
+        c.fillStyle = rgba(p.color, p.alpha);
+        for (let i = 0; i < 5; i++) {
+          const a = i / 5 * TAU;
+          circle(c, Math.cos(a) * p.r * 0.45, Math.sin(a) * p.r * 0.45, p.r * 0.3);
+        }
+        circle(c, 0, 0, p.r * 0.3);
+      }
+      c.restore();
+    }
+  };
+  var EGG_COLORS = ["255, 182, 193", "173, 216, 230", "255, 239, 153", "186, 225, 160", "221, 190, 255", "255, 205, 160"];
+  var EASTER = {
+    count: 26,
+    spawn(p, w, h, initial) {
+      fall(p, w, h, initial, [22, 44], [16, 28]);
+      p.color = pick(EGG_COLORS);
+      p.color2 = pick(["255, 255, 255", "120, 90, 200", "230, 90, 120", "70, 150, 90"]);
+      p.alpha = rand(0.7, 0.95);
+      p.kind = Math.floor(Math.random() * 2);
+      p.sway = 16;
+    },
+    draw(c, p) {
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(Math.sin(p.phase) * 0.35);
+      c.fillStyle = rgba(p.color, p.alpha);
+      c.beginPath();
+      c.ellipse(0, 0, p.r * 0.72, p.r, 0, 0, TAU);
+      c.fill();
+      c.strokeStyle = rgba(p.color2, p.alpha * 0.85);
+      c.lineWidth = Math.max(1.5, p.r * 0.12);
+      c.beginPath();
+      if (p.kind === 0) {
+        const n = 5;
+        for (let i = 0; i <= n; i++) {
+          const x = -p.r * 0.66 + i / n * p.r * 1.32;
+          const y = i % 2 === 0 ? -p.r * 0.1 : p.r * 0.12;
+          if (i === 0) c.moveTo(x, y);
+          else c.lineTo(x, y);
+        }
+        c.stroke();
+      } else {
+        c.fillStyle = rgba(p.color2, p.alpha * 0.85);
+        for (const [dx, dy] of [[-0.3, -0.35], [0.25, -0.1], [-0.15, 0.3], [0.3, 0.45], [-0.35, 0.05]]) {
+          circle(c, dx * p.r, dy * p.r, p.r * 0.09);
+        }
+      }
+      c.restore();
+    }
+  };
+  var SPRING = {
+    count: 56,
+    spawn(p, w, h, initial) {
+      fall(p, w, h, initial, [24, 52], [8, 15]);
+      p.color = pick(["255, 183, 197", "255, 205, 215", "250, 160, 185", "255, 228, 235"]);
+      p.alpha = rand(0.55, 0.9);
+      p.vr = rand(-1.6, 1.6);
+      p.vx = rand(8, 30);
+      p.sway = 26;
+    },
+    draw(c, p) {
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(p.rot);
+      c.scale(0.35 + 0.65 * Math.abs(Math.cos(p.phase * 1.4)), 1);
+      c.fillStyle = rgba(p.color, p.alpha);
+      petal(c, p.r, 0.95);
+      c.restore();
+    }
+  };
+  var SUMMER = {
+    count: 40,
+    spawn(p, w, h, initial) {
+      p.kind = Math.random() < 0.72 ? 0 : 1;
+      if (p.kind === 0) {
+        rise(p, w, h, initial, [20, 50], [10, 30]);
+        p.color = pick(["180, 235, 255", "200, 245, 255", "170, 225, 250"]);
+        p.alpha = rand(0.35, 0.7);
+        p.sway = 18;
+      } else {
+        rise(p, w, h, initial, [10, 24], [4, 8]);
+        p.color = pick(["255, 214, 92", "255, 236, 150"]);
+        p.alpha = rand(0.5, 0.95);
+        p.sway = 10;
+      }
+    },
+    draw(c, p) {
+      if (p.kind === 0) {
+        c.strokeStyle = rgba(p.color, p.alpha);
+        c.lineWidth = 1.5;
+        c.fillStyle = rgba(p.color, p.alpha * 0.18);
+        c.beginPath();
+        c.arc(p.x, p.y, p.r, 0, TAU);
+        c.fill();
+        c.stroke();
+        c.fillStyle = rgba("255, 255, 255", p.alpha * 0.8);
+        circle(c, p.x - p.r * 0.35, p.y - p.r * 0.35, p.r * 0.18);
+      } else {
+        c.save();
+        c.translate(p.x, p.y);
+        c.fillStyle = rgba(p.color, p.alpha * (0.5 + 0.5 * Math.sin(p.phase * 3)));
+        star(c, p.r * 1.6, 4, 0.3);
+        c.restore();
+      }
+    }
+  };
+  var AUTUMN = {
+    count: 40,
+    spawn(p, w, h, initial) {
+      fall(p, w, h, initial, [30, 66], [12, 22]);
+      p.color = pick(["216, 90, 32", "232, 140, 32", "196, 52, 36", "170, 110, 40", "240, 180, 40", "150, 70, 30"]);
+      p.alpha = rand(0.65, 0.95);
+      p.vr = rand(-1.8, 1.8);
+      p.vx = rand(-20, 30);
+      p.sway = 34;
+    },
+    draw(c, p) {
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(p.rot);
+      c.scale(0.45 + 0.55 * Math.abs(Math.cos(p.phase)), 1);
+      c.fillStyle = rgba(p.color, p.alpha);
+      petal(c, p.r, 0.8);
+      c.strokeStyle = rgba("90, 40, 20", p.alpha * 0.6);
+      c.lineWidth = 1;
+      c.beginPath();
+      c.moveTo(0, -p.r * 0.85);
+      c.lineTo(0, p.r * 1.25);
+      c.stroke();
+      c.restore();
+    }
+  };
+  var HALLOWEEN = {
+    count: 48,
+    spawn(p, w, h, initial) {
+      p.kind = Math.random() < 0.2 ? 1 : 0;
+      if (p.kind === 1) {
+        p.r = rand(12, 20);
+        p.x = initial ? rand(0, w) : Math.random() < 0.5 ? -30 : w + 30;
+        p.y = rand(h * 0.08, h * 0.75);
+        p.vx = (p.x < w / 2 ? 1 : -1) * rand(40, 80);
+        p.vy = -rand(6, 18);
+        p.alpha = 0.5;
+        p.sway = 0;
+        p.phase = rand(0, TAU);
+        p.life = Infinity;
+      } else {
+        rise(p, w, h, initial, [24, 60], [3, 6]);
+        p.alpha = rand(0.4, 0.85);
+        p.sway = 14;
+      }
+      p.color = p.kind === 1 ? "18, 12, 28" : "255, 136, 44";
+    },
+    draw(c, p) {
+      if (p.kind === 0) {
+        c.fillStyle = rgba(p.color, p.alpha);
+        circle(c, p.x, p.y, p.r);
+        return;
+      }
+      const flap = Math.sin(p.phase * 4) * 0.35;
+      c.save();
+      c.translate(p.x, p.y);
+      c.fillStyle = rgba(p.color, p.alpha);
+      c.strokeStyle = rgba("255, 138, 43", p.alpha * 0.7);
+      c.lineWidth = 1.2;
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.quadraticCurveTo(-p.r, -p.r * (0.7 + flap), -p.r * 1.9, p.r * 0.15);
+      c.quadraticCurveTo(-p.r * 0.8, p.r * 0.5, 0, p.r * 0.35);
+      c.quadraticCurveTo(p.r * 0.8, p.r * 0.5, p.r * 1.9, p.r * 0.15);
+      c.quadraticCurveTo(p.r, -p.r * (0.7 + flap), 0, 0);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.restore();
+    }
+  };
+  function confettiTheme(colors, count = 64) {
+    return {
+      count,
+      spawn(p, w, h, initial) {
+        fall(p, w, h, initial, [50, 110], [7, 13]);
+        p.color = pick(colors);
+        p.alpha = rand(0.7, 1);
+        p.kind = Math.random() < 0.8 ? 0 : 1;
+        p.vr = rand(-5, 5);
+        p.sway = 30;
+      },
+      draw(c, p) {
+        c.save();
+        c.translate(p.x, p.y);
+        c.rotate(p.rot);
+        c.scale(1, Math.cos(p.phase * 3.2));
+        c.fillStyle = rgba(p.color, p.alpha);
+        if (p.kind === 0) c.fillRect(-p.r, -p.r * 0.4, p.r * 2, p.r * 0.8);
+        else circle(c, 0, 0, p.r * 0.6);
+        c.restore();
+      }
+    };
+  }
+  var UKRAINE = confettiTheme(["0, 91, 187", "0, 91, 187", "255, 213, 0", "255, 213, 0", "255, 255, 255"]);
+  var POLAND = confettiTheme(["255, 255, 255", "255, 255, 255", "220, 20, 60", "220, 20, 60"]);
+  var CONFETTI = confettiTheme(["255, 90, 90", "255, 214, 92", "90, 200, 255", "170, 120, 255", "120, 255, 160", "255, 150, 60", "255, 120, 220"], 72);
+  var BALLOONS = {
+    count: 14,
+    spawn(p, w, h, initial) {
+      rise(p, w, h, initial, [30, 58], [22, 36]);
+      p.color = pick(["255, 77, 109", "255, 214, 92", "90, 200, 255", "170, 120, 255", "120, 230, 150", "255, 150, 60"]);
+      p.alpha = rand(0.75, 0.95);
+      p.sway = 16;
+    },
+    draw(c, p) {
+      const tilt = Math.sin(p.phase) * 0.12;
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(tilt);
+      c.strokeStyle = rgba("230, 230, 230", 0.55);
+      c.lineWidth = 1.2;
+      c.beginPath();
+      c.moveTo(0, p.r);
+      c.quadraticCurveTo(p.r * 0.35 * Math.sin(p.phase * 2), p.r * 2, 0, p.r * 3);
+      c.stroke();
+      c.fillStyle = rgba(p.color, p.alpha);
+      c.beginPath();
+      c.ellipse(0, 0, p.r * 0.8, p.r, 0, 0, TAU);
+      c.fill();
+      c.beginPath();
+      c.moveTo(-p.r * 0.12, p.r * 1.12);
+      c.lineTo(p.r * 0.12, p.r * 1.12);
+      c.lineTo(0, p.r * 0.96);
+      c.closePath();
+      c.fill();
+      c.fillStyle = rgba("255, 255, 255", 0.35);
+      c.beginPath();
+      c.ellipse(-p.r * 0.3, -p.r * 0.38, p.r * 0.16, p.r * 0.28, -0.5, 0, TAU);
+      c.fill();
+      c.restore();
+    }
+  };
+  var LANTERNS = {
+    count: 18,
+    additive: true,
+    spawn(p, w, h, initial) {
+      rise(p, w, h, initial, [16, 34], [14, 24]);
+      p.color = pick(["255, 90, 40", "255, 140, 50", "255, 70, 70", "255, 180, 70"]);
+      p.alpha = rand(0.6, 0.9);
+      p.sway = 10;
+    },
+    draw(c, p) {
+      const flicker = 0.85 + 0.15 * Math.sin(p.phase * 5);
+      c.fillStyle = rgba(p.color, 0.12 * flicker);
+      circle(c, p.x, p.y, p.r * 2.2);
+      c.fillStyle = rgba(p.color, p.alpha * flicker);
+      c.beginPath();
+      c.ellipse(p.x, p.y, p.r * 0.7, p.r, 0, 0, TAU);
+      c.fill();
+      c.fillStyle = rgba("255, 235, 170", 0.55 * flicker);
+      c.beginPath();
+      c.ellipse(p.x, p.y + p.r * 0.15, p.r * 0.3, p.r * 0.45, 0, 0, TAU);
+      c.fill();
+      c.fillStyle = rgba("60, 20, 10", 0.8);
+      c.fillRect(p.x - p.r * 0.35, p.y - p.r * 1.08, p.r * 0.7, p.r * 0.16);
+      c.fillRect(p.x - p.r * 0.35, p.y + p.r * 0.92, p.r * 0.7, p.r * 0.16);
+    }
+  };
+  var STARS = {
+    count: 90,
+    still: true,
+    spawn(p, w, h) {
+      p.x = rand(0, w);
+      p.y = rand(0, h * 0.85);
+      p.r = rand(1.2, 3.2);
+      p.alpha = rand(0.4, 0.95);
+      p.phase = rand(0, TAU);
+      p.vr = rand(1.2, 3);
+      p.color = pick(["255, 255, 255", "210, 225, 255", "255, 240, 200"]);
+      p.life = Infinity;
+    },
+    draw(c, p) {
+      if (p.life !== Infinity) {
+        const a = Math.max(0, p.life / p.maxLife);
+        c.strokeStyle = rgba("255, 255, 255", a * 0.7);
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(p.x - p.vx * 0.22, p.y - p.vy * 0.22);
+        c.lineTo(p.x, p.y);
+        c.stroke();
+        c.fillStyle = rgba("255, 255, 255", a);
+        circle(c, p.x, p.y, 2.2);
+        return;
+      }
+      const tw = 0.5 + 0.5 * Math.sin(p.phase * p.vr);
+      c.fillStyle = rgba(p.color, p.alpha * (0.35 + 0.65 * tw));
+      if (p.r > 2.5) {
+        c.save();
+        c.translate(p.x, p.y);
+        star(c, p.r * 2, 4, 0.28);
+        c.restore();
+      } else {
+        circle(c, p.x, p.y, p.r);
+      }
+    },
+    emit(e, dt, w, h) {
+      e.timer -= dt;
+      if (e.timer > 0) return;
+      e.timer = rand(2.5, 6);
+      const p = blank();
+      const fromLeft = Math.random() < 0.5;
+      p.x = fromLeft ? rand(0, w * 0.4) : rand(w * 0.6, w);
+      p.y = rand(0, h * 0.35);
+      const v = rand(700, 1e3);
+      const a = rand(0.35, 0.6);
+      p.vx = (fromLeft ? 1 : -1) * Math.cos(a) * v;
+      p.vy = Math.sin(a) * v;
+      p.life = p.maxLife = rand(0.7, 1.1);
+      e.push(p);
+    }
+  };
+  var CYBER = {
+    count: 46,
+    additive: true,
+    spawn(p, w, h, initial) {
+      const col = 18;
+      p.x = Math.floor(rand(0, w) / col) * col + col / 2;
+      p.r = rand(30, 120);
+      p.y = initial ? rand(0, h) : -p.r - rand(0, 200);
+      p.vy = rand(220, 520);
+      p.vx = 0;
+      p.sway = 0;
+      p.color = pick(["0, 255, 240", "0, 255, 240", "255, 0, 200", "120, 255, 120"]);
+      p.alpha = rand(0.35, 0.75);
+      p.life = Infinity;
+    },
+    draw(c, p) {
+      c.strokeStyle = rgba(p.color, p.alpha * 0.35);
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(p.x, p.y - p.r);
+      c.lineTo(p.x, p.y);
+      c.stroke();
+      c.fillStyle = rgba(p.color, Math.min(1, p.alpha + 0.3));
+      c.fillRect(p.x - 3, p.y - 3, 6, 6);
+    }
+  };
+  var THEMES = {
+    snow: SNOW,
+    christmas: CHRISTMAS,
+    newyear: NEWYEAR,
+    valentine: VALENTINE,
+    womensday: WOMENSDAY,
+    easter: EASTER,
+    spring: SPRING,
+    summer: SUMMER,
+    autumn: AUTUMN,
+    halloween: HALLOWEEN,
+    ukraine: UKRAINE,
+    poland: POLAND,
+    confetti: CONFETTI,
+    balloons: BALLOONS,
+    lanterns: LANTERNS,
+    stars: STARS,
+    cyber: CYBER
+  };
+  var DRAWABLE_THEMES = Object.keys(THEMES);
   function createSeasonalEffect(canvas) {
     let theme = "none";
+    let def = null;
     let rafId = null;
     let running = false;
     let disabledByFps = false;
@@ -637,7 +1350,16 @@
     let fpsWindowStart = 0;
     let fpsFrames = 0;
     let lowFpsWindows = 0;
+    let elapsed = 0;
     let particles = [];
+    let shortLived = [];
+    const emitter = {
+      timer: 0.4,
+      push: (p) => {
+        if (shortLived.length < MAX_SHORT_LIVED) shortLived.push(p);
+      },
+      count: () => shortLived.length
+    };
     const ctx = canvas && typeof canvas.getContext === "function" ? (() => {
       try {
         return canvas.getContext("2d");
@@ -664,55 +1386,20 @@
         canvas.height = h;
       }
     };
-    const seedParticles = (nextTheme) => {
+    const seedParticles = () => {
       particles = [];
-      if (nextTheme === "none") return;
+      shortLived = [];
+      emitter.timer = 0.4;
+      elapsed = 0;
+      if (!def) return;
       syncSize();
-      const count = Math.min(MAX_PARTICLES, Math.max(24, Math.round(width * height / 48e3)));
+      const scale = Math.min(1.4, Math.max(0.5, width * height / (1920 * 1080)));
+      const count = Math.max(8, Math.round(def.count * scale));
       for (let i = 0; i < count; i++) {
-        if (nextTheme === "snow") {
-          particles.push({
-            x: Math.random() * width,
-            y: Math.random() * height,
-            r: 1.8 + Math.random() * 3.4,
-            vy: 28 + Math.random() * 44,
-            vx: -10 + Math.random() * 20,
-            phase: Math.random() * Math.PI * 2,
-            alpha: 0.35 + Math.random() * 0.5,
-            kind: "flake"
-          });
-        } else {
-          const isBat = i % 5 === 0;
-          particles.push({
-            x: Math.random() * width,
-            y: Math.random() * height,
-            r: isBat ? 7 + Math.random() * 5 : 2 + Math.random() * 3,
-            vy: isBat ? -(14 + Math.random() * 18) : -(24 + Math.random() * 36),
-            vx: isBat ? i % 2 === 0 ? 28 : -28 : -8 + Math.random() * 16,
-            phase: Math.random() * Math.PI * 2,
-            alpha: isBat ? 0.45 : 0.4 + Math.random() * 0.45,
-            kind: isBat ? "bat" : "ember"
-          });
-        }
+        const p = blank();
+        def.spawn(p, width, height, true);
+        particles.push(p);
       }
-    };
-    const drawBat = (c, p) => {
-      const flap = Math.sin(p.phase * 4) * 0.35;
-      c.save();
-      c.translate(p.x, p.y);
-      c.fillStyle = `rgba(18, 12, 28, ${p.alpha})`;
-      c.strokeStyle = `rgba(255, 138, 43, ${p.alpha * 0.7})`;
-      c.lineWidth = 1.2;
-      c.beginPath();
-      c.moveTo(0, 0);
-      c.quadraticCurveTo(-p.r, -p.r * (0.7 + flap), -p.r * 1.9, p.r * 0.15);
-      c.quadraticCurveTo(-p.r * 0.8, p.r * 0.5, 0, p.r * 0.35);
-      c.quadraticCurveTo(p.r * 0.8, p.r * 0.5, p.r * 1.9, p.r * 0.15);
-      c.quadraticCurveTo(p.r, -p.r * (0.7 + flap), 0, 0);
-      c.closePath();
-      c.fill();
-      c.stroke();
-      c.restore();
     };
     const stopLoop = () => {
       running = false;
@@ -721,6 +1408,43 @@
         rafId = null;
       }
       clearCanvas();
+    };
+    const step = (dt) => {
+      if (!def) return;
+      elapsed += dt;
+      for (const p of particles) {
+        p.phase += dt * 1.6;
+        if (def.still) continue;
+        p.rot += p.vr * dt;
+        p.x += (p.vx + Math.sin(p.phase) * p.sway) * dt;
+        p.y += p.vy * dt;
+        const margin = Math.max(40, p.r * 3.5);
+        if (p.vy >= 0 && p.y > height + margin || p.vy < 0 && p.y < -margin * 2) {
+          def.spawn(p, width, height, false);
+        }
+        if (p.x < -margin * 2) p.x = width + margin;
+        else if (p.x > width + margin * 2) p.x = -margin;
+      }
+      def.emit?.(emitter, dt, width, height);
+      if (shortLived.length) {
+        for (const p of shortLived) {
+          p.life -= dt;
+          p.vy += p.gravity * dt;
+          p.vx *= 1 - Math.min(0.9, dt * 0.6);
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+        }
+        shortLived = shortLived.filter((p) => p.life > 0);
+      }
+    };
+    const draw = (c) => {
+      if (!def) return;
+      c.clearRect(0, 0, width, height);
+      def.background?.(c, width, height, elapsed);
+      if (def.additive) c.globalCompositeOperation = "lighter";
+      for (const p of particles) def.draw(c, p);
+      for (const p of shortLived) def.draw(c, p);
+      if (def.additive) c.globalCompositeOperation = "source-over";
     };
     const tick = (now) => {
       if (!running || !ctx || !canvas) return;
@@ -735,9 +1459,9 @@
       lastFrameMs = now;
       if (now - startMs > WARMUP_MS) {
         fpsFrames++;
-        const elapsed = now - fpsWindowStart;
-        if (elapsed >= 1e3) {
-          const fps = fpsFrames * 1e3 / elapsed;
+        const sinceWindow = now - fpsWindowStart;
+        if (sinceWindow >= 1e3) {
+          const fps = fpsFrames * 1e3 / sinceWindow;
           fpsWindowStart = now;
           fpsFrames = 0;
           if (fps < FPS_THRESHOLD) {
@@ -755,44 +1479,18 @@
         fpsWindowStart = now;
         fpsFrames = 0;
       }
-      ctx.clearRect(0, 0, width, height);
-      for (const p of particles) {
-        p.phase += dt * 1.8;
-        p.x += (p.vx + Math.sin(p.phase) * 14) * dt;
-        p.y += p.vy * dt;
-        if (p.vy > 0 && p.y > height + 16) {
-          p.y = -12;
-          p.x = Math.random() * width;
-        } else if (p.vy < 0 && p.y < -20) {
-          p.y = height + 14;
-          p.x = Math.random() * width;
-        }
-        if (p.x < -24) p.x = width + 20;
-        if (p.x > width + 24) p.x = -20;
-        if (p.kind === "flake") {
-          ctx.fillStyle = `rgba(235, 245, 255, ${p.alpha})`;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (p.kind === "ember") {
-          ctx.fillStyle = `rgba(255, 136, 44, ${p.alpha})`;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          drawBat(ctx, p);
-        }
-      }
+      step(dt);
+      draw(ctx);
       rafId = requestAnimationFrame(tick);
     };
     const evaluateState = () => {
-      if (theme === "none" || isReducedMotion() || disabledByFps || !canvas || !ctx || typeof requestAnimationFrame !== "function") {
+      if (!def || isReducedMotion() || disabledByFps || !canvas || !ctx || typeof requestAnimationFrame !== "function") {
         stopLoop();
         return;
       }
       if (!running) {
         canvas.hidden = false;
-        seedParticles(theme);
+        seedParticles();
         running = true;
         const perfNow = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
         startMs = perfNow;
@@ -804,16 +1502,22 @@
       }
     };
     const onMotionChange = () => evaluateState();
-    const onResize = () => syncSize();
+    const onResize = () => {
+      const before = `${width}x${height}`;
+      syncSize();
+      if (running && def?.still && before !== `${width}x${height}`) seedParticles();
+    };
     if (mq && typeof mq.addEventListener === "function") mq.addEventListener("change", onMotionChange);
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("resize", onResize);
     return {
       setTheme(nextTheme) {
-        const normalized = nextTheme === "snow" || nextTheme === "halloween" ? nextTheme : "none";
+        const nextDef = THEMES[nextTheme] ?? null;
+        const normalized = nextDef ? nextTheme : "none";
         if (normalized === theme && (running || normalized === "none" || isReducedMotion() || disabledByFps)) {
           return;
         }
         theme = normalized;
+        def = nextDef;
         disabledByFps = false;
         stopLoop();
         evaluateState();
@@ -1592,6 +2296,43 @@
     };
   }
 
+  // src/scenes/hud.ts
+  var NO_HUD = { clock: false, free: false, busy: false };
+  function hudOf(state) {
+    return state.hud ?? NO_HUD;
+  }
+  function hudSig(state) {
+    const hud = hudOf(state);
+    return `hud:${hud.clock ? 1 : 0}${hud.free ? 1 : 0}${hud.busy ? 1 : 0}`;
+  }
+  function clockHtml(state, cls = "tv-clock") {
+    if (!hudOf(state).clock) return "";
+    return `<div class="${esc(cls)}" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>`;
+  }
+  function hallCounts(state) {
+    const pcs = state.status && Array.isArray(state.status.pcs) ? state.status.pcs : [];
+    if (!pcs.length) return { free: null, busy: null };
+    let free = 0;
+    let busy = 0;
+    for (const pc of pcs) {
+      const st = state.mapRenderer.normState(pc.state);
+      if (st === "free") free++;
+      else if (st === "busy") busy++;
+    }
+    return { free, busy };
+  }
+  function countersHtml(state, rowClass = "tv-kpi-row") {
+    const hud = hudOf(state);
+    if (!hud.free && !hud.busy) return "";
+    const { free, busy } = hallCounts(state);
+    const kpi = (cls, n) => `<span class="tv-kpi tv-kpi--${cls}"><b>${n === null ? "\u2014" : esc(n)}</b><small>${esc(state.i18n.ui(`availability.state.${cls}`))}</small></span>`;
+    return `<div class="${esc(rowClass)}">${hud.free ? kpi("free", free) : ""}${hud.busy ? kpi("busy", busy) : ""}</div>`;
+  }
+  function updatedText(state, updated) {
+    if (!updated) return state.i18n.ui("availability.tv.loading");
+    return hudOf(state).clock ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updated) }) : "";
+  }
+
   // src/scenes/mediaHelpers.ts
   var SAFE_RASTER_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/i;
   var SAFE_LAN_DATA_RE = /^data:image\/(?:webp|jpeg|jpg|png|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
@@ -1774,7 +2515,7 @@
         }).join("");
         const heading = state.i18n.ui("availability.scenes.announcementTitle");
         const sevLabel = overlay ? state.i18n.ui("availability.scenes.emergencyBadge") : state.i18n.ui(`availability.scenes.severity.${sev}`);
-        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${heading}|${sevLabel}|${sev}|${title}|${body}|${pillsHtml}`;
+        const sig = `${state.scene.id}|${hudSig(state)}|${site.logo || ""}|${site.name || ""}|${heading}|${sevLabel}|${sev}|${title}|${body}|${pillsHtml}`;
         if (sig === lastSig && stage.querySelector(".tv-scene--announcement")) {
           const clockEl = stage.querySelector(".tv-clock");
           if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
@@ -1791,7 +2532,7 @@
                 <h1 class="tv-brand__title">${esc(heading)}</h1>
               </div>
             </div>
-            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+            ${clockHtml(state)}
           </header>
 
           <main class="tv-announce-stage">
@@ -1827,25 +2568,8 @@
         const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
         const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
         const byNum = state.status ? state.mapRenderer.indexPcs(state.status.pcs) : /* @__PURE__ */ new Map();
-        const updatedDate = state.status ? parseUpdatedDate(state.status.updated) : null;
-        const updatedText = updatedDate ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updatedDate) }) : state.i18n.ui("availability.tv.loading");
-        let kpiHtml = "";
-        if (state.scene.options?.largeCounters) {
-          let freeCount = 0;
-          let busyCount = 0;
-          if (hasPcs && state.status) {
-            for (const pc of state.status.pcs) {
-              const st = state.mapRenderer.normState(pc.state);
-              if (st === "free") freeCount++;
-              else if (st === "busy") busyCount++;
-            }
-          }
-          kpiHtml = `
-          <div class="tv-kpi-row">
-            <span class="tv-kpi tv-kpi--free"><b>${hasPcs ? esc(freeCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.free"))}</small></span>
-            <span class="tv-kpi tv-kpi--busy"><b>${hasPcs ? esc(busyCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.busy"))}</small></span>
-          </div>`;
-        }
+        const updatedText2 = updatedText(state, state.status ? parseUpdatedDate(state.status.updated) : null);
+        const kpiHtml = countersHtml(state);
         const zoneCardsHtml = groups.map((g) => {
           const val = hasPcs ? `${esc(g.free)}` : "\u2014";
           const tot = `/ ${esc(g.total)}`;
@@ -1873,12 +2597,12 @@
           (item) => `<span class="tv-key tv-key--${item.cls}"><i aria-hidden="true"></i><span>${esc(item.label)}</span></span>`
         ).join("")}${reservedSummary.labelText ? `<span class="tv-reserved-note">${esc(reservedSummary.labelText)}</span>` : ""}`;
         const titleText = state.i18n.ui("availability.tv.title");
-        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${titleText}|${kpiHtml}|${zoneCardsHtml}|${svgHtml}|${legendHtml}`;
+        const sig = `${state.scene.id}|${hudSig(state)}|${site.logo || ""}|${site.name || ""}|${titleText}|${kpiHtml}|${zoneCardsHtml}|${svgHtml}|${legendHtml}`;
         if (sig === lastSig && stage.querySelector(".tv-scene--map-only")) {
           const clockEl = stage.querySelector(".tv-clock");
           if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
           const updEl = stage.querySelector(".tv-updated");
-          if (updEl) updEl.textContent = updatedText;
+          if (updEl) updEl.textContent = updatedText2;
           return;
         }
         lastSig = sig;
@@ -1893,12 +2617,12 @@
               </div>
             </div>
             <div class="tv-maponly-cards">${kpiHtml}${zoneCardsHtml}</div>
-            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+            ${clockHtml(state)}
           </header>
           <main class="tv-stage tv-stage--full" aria-live="polite">${svgHtml}</main>
           <footer class="tv-bottom">
             <div class="tv-legend">${legendHtml}</div>
-            <div class="tv-meta"><span class="tv-updated">${esc(updatedText)}</span></div>
+            <div class="tv-meta"><span class="tv-updated">${esc(updatedText2)}</span></div>
           </footer>
         </div>`;
       },
@@ -2095,7 +2819,11 @@
         if (logoEl && site.logo) logoEl.src = site.logo;
         if (brandEl) brandEl.textContent = site.name || "VADE";
         if (titleEl) titleEl.textContent = state.i18n.ui("availability.tv.title");
-        if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
+        if (clockEl) {
+          const showClock = hudOf(state).clock;
+          clockEl.hidden = !showClock;
+          clockEl.textContent = showClock ? state.i18n.formatClubTime(state.now) : "";
+        }
         const reservedSummary = summarizeReservedPcs(state.status, state.mapRenderer, state.i18n);
         if (legendEl) {
           const legendItems = [
@@ -2123,24 +2851,7 @@
             const availCls = hasPcs && g.free > 0 ? " is-avail" : "";
             return `<span class="tv-zpill${g.stream ? " tv-zpill--stream" : ""}${availCls}"><b>${esc(g.label)}:</b> <span>${countText}</span></span>`;
           }).join("");
-          let nextZonesHtml = zonePillsHtml;
-          if (state.scene.options?.largeCounters) {
-            let freeCount = 0;
-            let busyCount = 0;
-            if (hasPcs && state.status) {
-              for (const pc of state.status.pcs) {
-                const st = state.mapRenderer.normState(pc.state);
-                if (st === "free") freeCount++;
-                else if (st === "busy") busyCount++;
-              }
-            }
-            const kpiHtml = `
-            <div class="tv-kpi-row">
-              <span class="tv-kpi tv-kpi--free"><b>${hasPcs ? esc(freeCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.free"))}</small></span>
-              <span class="tv-kpi tv-kpi--busy"><b>${hasPcs ? esc(busyCount) : "\u2014"}</b><small>${esc(state.i18n.ui("availability.state.busy"))}</small></span>
-            </div>`;
-            nextZonesHtml = `${kpiHtml}${zonePillsHtml}`;
-          }
+          const nextZonesHtml = `${countersHtml(state)}${zonePillsHtml}`;
           if (nextZonesHtml !== lastZonesHtml) {
             lastZonesHtml = nextZonesHtml;
             zonesEl.innerHTML = nextZonesHtml;
@@ -2159,8 +2870,7 @@
           }
         }
         if (updatedEl) {
-          const updatedDate = state.status ? parseUpdatedDate(state.status.updated) : null;
-          updatedEl.textContent = updatedDate ? state.i18n.ui("availability.updated", { time: state.i18n.formatClubTime(updatedDate) }) : state.i18n.ui("availability.tv.loading");
+          updatedEl.textContent = updatedText(state, state.status ? parseUpdatedDate(state.status.updated) : null);
         }
         if (!rootEl || !rightEl || !bannersEl || !qrRowEl) return;
         const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, void 0, state.now.getTime(), state.timeZone);
@@ -2179,7 +2889,7 @@
         const cardsSig = cardsWithQr.map(
           ({ card: c }) => `${c.id}:${c.enabled}:${c.scope || "both"}:${c.label}:${c.sublabel}:${c.qrSource}:${c.qrText}:${c.bgType}:${c.bgColor}:${c.accentColor || ""}:${refSig(c.qrImageDataUrl)}:${refSig(c.bgImageDataUrl)}`
         ).join("|");
-        const sig = `${state.scene.id}:${state.screenId}:${state.kioskCfg.siteUrl}:${state.cfg.lang}:${state.cfg.defaultSlideDurationSec}:${Boolean(state.scene.options?.largeCounters)}:${slideSignature(slides, cardsSig)}`;
+        const sig = `${state.scene.id}:${state.screenId}:${state.kioskCfg.siteUrl}:${state.cfg.lang}:${state.cfg.defaultSlideDurationSec}:${slideSignature(slides, cardsSig)}`;
         if (sig === lastRightSig) return;
         lastRightSig = sig;
         carousel.stop();
@@ -2267,7 +2977,7 @@
         const rawDim = Number(state.scene.options?.dimOpacity);
         const dimOpacity = Number.isFinite(rawDim) ? Math.min(0.9, Math.max(0, rawDim)) : 0.58;
         const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, tag, state.now.getTime(), state.timeZone);
-        const sig = `${state.scene.id}:${tag}:${state.cfg.defaultSlideDurationSec}:${slideSignature(slides)}`;
+        const sig = `${state.scene.id}:${tag}:${hudSig(state)}:${state.cfg.defaultSlideDurationSec}:${slideSignature(slides)}`;
         const hasPcs = Boolean(state.status && Array.isArray(state.status.pcs) && state.status.pcs.length);
         const groups = computeZoneGroups(state.status, state.mapRenderer, state.i18n);
         const zonesHtml = groups.map((g) => {
@@ -2281,6 +2991,8 @@
           if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
           const zonesBox = stage.querySelector(".tv-night__zones");
           if (zonesBox) zonesBox.innerHTML = zonesHtml;
+          const kpisBox = stage.querySelector(".tv-night__kpis");
+          if (kpisBox) kpisBox.innerHTML = countersHtml(state);
           return;
         }
         lastSlidesSig = sig;
@@ -2294,7 +3006,8 @@
           <div class="tv-night__content">
             <div class="tv-night__card">
               <div class="tv-night__eyebrow">${esc(site.name || "VADE")} \xB7 ${esc(state.i18n.ui("availability.scenes.nightMode"))}</div>
-              <div class="tv-night__clock">${esc(state.i18n.formatClubTime(state.now))}</div>
+              ${clockHtml(state, "tv-night__clock")}
+              <div class="tv-night__kpis">${countersHtml(state)}</div>
               <div class="tv-night__zones">${zonesHtml}</div>
             </div>
           </div>
@@ -2399,7 +3112,7 @@
             </div>
           </section>` : "";
         const titleText = state.i18n.ui("availability.scenes.pricesTitle");
-        const sig = `${state.scene.id}|${site.logo || ""}|${site.name || ""}|${titleText}|${activeBadgeText}|${zonesHtml}|${packagesHtml}`;
+        const sig = `${state.scene.id}|${hudSig(state)}|${site.logo || ""}|${site.name || ""}|${titleText}|${activeBadgeText}|${zonesHtml}|${packagesHtml}`;
         if (sig === lastSig && stage.querySelector(".tv-scene--prices")) {
           const clockEl = stage.querySelector(".tv-clock");
           if (clockEl) clockEl.textContent = state.i18n.formatClubTime(state.now);
@@ -2417,7 +3130,7 @@
               </div>
             </div>
             <div class="tv-active-tariff-pill">${esc(activeBadgeText)}</div>
-            <div class="tv-clock" aria-live="off">${esc(state.i18n.formatClubTime(state.now))}</div>
+            ${clockHtml(state)}
           </header>
           <main class="tv-prices-main">
             <div class="tv-prices-grid">${zonesHtml}</div>
@@ -2442,21 +3155,25 @@
       render(state) {
         const stage = document.getElementById("tvSceneStage");
         if (!stage) return;
-        const showClock = state.scene.options?.showClock !== false;
+        const showClock = hudOf(state).clock && state.scene.options?.showClock !== false;
+        const counters = countersHtml(state, "tv-promofull__kpis");
         const clockEl = stage.querySelector(".tv-promofull__clock");
         const slides = filterActiveSlides(state.activeSlides, state.kioskCfg, void 0, state.now.getTime(), state.timeZone);
-        const sig = `${state.scene.id}:${showClock}:${state.cfg.defaultSlideDurationSec}:${state.cfg.lang}:${slideSignature(slides)}`;
+        const sig = `${state.scene.id}:${showClock}:${hudSig(state)}:${state.cfg.defaultSlideDurationSec}:${state.cfg.lang}:${slideSignature(slides)}`;
         if (sig === lastSig) {
           if (clockEl && showClock) clockEl.textContent = state.i18n.formatClubTime(state.now);
+          const kpisEl = stage.querySelector(".tv-promofull__kpis");
+          if (kpisEl && counters) kpisEl.outerHTML = counters;
           return;
         }
         lastSig = sig;
         carousel.stop();
         const site = state.siteCfg.site ?? {};
-        const cornerHud = showClock ? `<div class="tv-promofull__hud">
-             <span class="tv-promofull__brand">${esc(site.name || "VADE")}</span>
-             <span class="tv-promofull__clock">${esc(state.i18n.formatClubTime(state.now))}</span>
-           </div>` : "";
+        const cornerHud = showClock || counters ? `<div class="tv-promofull__hud">
+               <span class="tv-promofull__brand">${esc(site.name || "VADE")}</span>
+               ${counters}
+               ${showClock ? `<span class="tv-promofull__clock">${esc(state.i18n.formatClubTime(state.now))}</span>` : ""}
+             </div>` : "";
         if (slides.length) {
           const slidesHtml = buildSlidesHtml(slides, state.kioskCfg, { largeText: true });
           const dotsHtml = slides.length > 1 ? `<div class="tv-slide__dots">${slides.map((_, i) => `<span class="tv-slide__dot${i === 0 ? " is-active" : ""}"></span>`).join("")}</div>` : "";
@@ -2519,8 +3236,8 @@
         <span class="tv-stream__live-badge">${esc(state.i18n.ui("availability.scenes.live"))}</span>
         <span class="tv-stream__hud-title">${esc(state.scene.name || state.i18n.ui("availability.scenes.liveStreamTitle"))}</span>
       </div>
-      <div class="tv-stream__hud-zones">${pills}</div>
-      <div class="tv-clock tv-clock--sm">${esc(state.i18n.formatClubTime(state.now))}</div>`;
+      <div class="tv-stream__hud-zones">${countersHtml(state, "tv-kpi-row tv-kpi-row--sm")}${pills}</div>
+      ${clockHtml(state, "tv-clock tv-clock--sm")}`;
     };
     return {
       type: "stream",
@@ -2733,9 +3450,11 @@
           }
         }
         header.appendChild(metaBar);
-        const clockEl = el("div", "tv-clock", state.i18n.formatClubTime(state.now));
-        clockEl.setAttribute("aria-live", "off");
-        header.appendChild(clockEl);
+        if (hudOf(state).clock) {
+          const clockEl = el("div", "tv-clock", state.i18n.formatClubTime(state.now));
+          clockEl.setAttribute("aria-live", "off");
+          header.appendChild(clockEl);
+        }
         root.appendChild(header);
         const body = el("main", "tv-trn-stage");
         if (!tournament) {
@@ -2947,12 +3666,12 @@
         clearTimeout(identifyTimer);
         identifyTimer = null;
       }
-      identifyIdEl.textContent = screenId;
+      const configuredName = explicitName.trim() || (Array.isArray(lastTvConfig.screens) ? lastTvConfig.screens.find((s) => s && s.id === screenId)?.name || "" : "");
+      identifyIdEl.textContent = configuredName || screenId;
       if (identifyMetaEl) {
-        const configuredName = explicitName.trim() || (Array.isArray(lastTvConfig.screens) ? lastTvConfig.screens.find((s) => s && s.id === screenId)?.name || "" : "");
         const { width, height } = getScreenDimensions();
         const resLabel = width > 0 && height > 0 ? `${width}\xD7${height}` : "";
-        identifyMetaEl.textContent = [configuredName, resLabel].filter(Boolean).join(" \xB7 ");
+        identifyMetaEl.textContent = [configuredName ? `ID: ${screenId}` : "", resLabel].filter(Boolean).join(" \xB7 ");
       }
       identifyEl.hidden = false;
       const ms = Math.min(3e4, Math.max(1e3, Number(durationMs) || 1e4));
@@ -3034,6 +3753,7 @@
         announcement: activeAnnouncement,
         tournament: lastTournament ?? lastTvConfig.activeTournament ?? null,
         now: nowDate,
+        hud: resolveTvHud(lastTvConfig, activeScene),
         timeZone: clubTimeZone,
         kioskCfg,
         siteCfg,

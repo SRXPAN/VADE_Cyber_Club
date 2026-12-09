@@ -448,7 +448,27 @@ var TV_SCENE_TYPES = [
   "night",
   "tournament"
 ];
-var TV_SEASONAL_THEMES = ["none", "snow", "halloween"];
+var TV_SEASONAL_THEMES = [
+  "none",
+  "auto",
+  "snow",
+  "christmas",
+  "newyear",
+  "valentine",
+  "womensday",
+  "easter",
+  "spring",
+  "summer",
+  "autumn",
+  "halloween",
+  "ukraine",
+  "poland",
+  "confetti",
+  "balloons",
+  "lanterns",
+  "stars",
+  "cyber"
+];
 var TV_DEFAULT_ANNOUNCEMENT_TEMPLATES = [
   "\u0417\u0430\u043B \u0437\u0430\u043A\u0440\u0438\u0432\u0430\u0454\u0442\u044C\u0441\u044F \u043E 00:00",
   "\u0422\u0443\u0440\u043D\u0456\u0440 \u043F\u043E\u0447\u0438\u043D\u0430\u0454\u0442\u044C\u0441\u044F \u0447\u0435\u0440\u0435\u0437 10 \u0445\u0432"
@@ -659,7 +679,20 @@ function sanitizeZoom(raw) {
   return Math.round(clamped * 100) / 100;
 }
 function sanitizeSeasonalTheme(raw) {
-  return raw === "none" || raw === "snow" || raw === "halloween" ? raw : void 0;
+  return typeof raw === "string" && TV_SEASONAL_THEMES.includes(raw) ? raw : void 0;
+}
+function sanitizeGlobalSeasonalTheme(raw) {
+  const theme = sanitizeSeasonalTheme(raw);
+  return theme && theme !== "none" ? theme : void 0;
+}
+function sanitizeTvHud(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const src = raw;
+  return {
+    showClock: src.showClock === true,
+    showFreeCount: src.showFreeCount === true,
+    showBusyCount: src.showBusyCount === true
+  };
 }
 function sanitizeTicker(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
@@ -1044,8 +1077,8 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
     }
   }
   const publicScenes = scenes.filter((s) => referencedSceneIds.has(s.id)).map(({ name: _name, ...rest }) => rest);
-  const seasonalThemeRaw = sanitizeSeasonalTheme(src.seasonalTheme);
-  const seasonalTheme = seasonalThemeRaw === "snow" || seasonalThemeRaw === "halloween" ? seasonalThemeRaw : void 0;
+  const seasonalTheme = sanitizeGlobalSeasonalTheme(src.seasonalTheme);
+  const hud = sanitizeTvHud(src.hud);
   const ticker = toPublicTicker(sanitizeTicker(src.ticker));
   const announcement = sanitizeAnnouncementOverlay(src.announcement, true);
   const activeTournament = toPublicTournament(src.activeTournament);
@@ -1055,6 +1088,7 @@ function sanitizePublicTvConfig(raw, fallbackUpdatedAt) {
     lang,
     defaultSlideDurationSec,
     ...seasonalTheme ? { seasonalTheme } : {},
+    ...hud ? { hud } : {},
     ...ticker ? { ticker } : {},
     ...announcement ? { announcement } : {},
     ...activeTournament ? { activeTournament } : {},
@@ -1093,6 +1127,71 @@ function getWallClockInTz(nowMs, tz) {
   } catch {
     return tz === WARSAW_TIMEZONE ? { day: d.getUTCDay(), prevDay: (d.getUTCDay() + 6) % 7, minute: d.getUTCHours() * 60 + d.getUTCMinutes() } : getWallClockInTz(nowMs, WARSAW_TIMEZONE);
   }
+}
+function getClubDateInTz(nowMs, tz) {
+  const d = new Date(nowMs);
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(d);
+    const get = (type) => Number(parts.find((p) => p.type === type)?.value);
+    const year = get("year");
+    const month = get("month");
+    const day = get("day");
+    if ([year, month, day].every(Number.isFinite)) return { year, month, day };
+  } catch {
+    if (tz !== WARSAW_TIMEZONE) return getClubDateInTz(nowMs, WARSAW_TIMEZONE);
+  }
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
+}
+function westernEaster(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  return { month: Math.floor(n / 31), day: n % 31 + 1 };
+}
+function orthodoxEaster(year) {
+  const a = year % 4;
+  const b = year % 7;
+  const c = year % 19;
+  const d = (19 * c + 15) % 30;
+  const e = (2 * a + 4 * b - d + 34) % 7;
+  const n = d + e + 114;
+  const julian = Date.UTC(year, Math.floor(n / 31) - 1, n % 31 + 1);
+  const g = new Date(julian + 13 * 864e5);
+  return { month: g.getUTCMonth() + 1, day: g.getUTCDate() };
+}
+function daysFromEaster(date, sunday) {
+  return Math.round((Date.UTC(date.year, date.month - 1, date.day) - Date.UTC(date.year, sunday.month - 1, sunday.day)) / 864e5);
+}
+function autoSeasonalTheme(now = /* @__PURE__ */ new Date(), tz = WARSAW_TIMEZONE) {
+  const date = getClubDateInTz(toNowMs(now), tz || WARSAW_TIMEZONE);
+  const { month: m, day: d } = date;
+  const md = m * 100 + d;
+  if (md >= 1230 || md <= 102) return "newyear";
+  if (md >= 1218 && md <= 1229) return "christmas";
+  if (md >= 212 && md <= 214) return "valentine";
+  if (md === 307 || md === 308) return "womensday";
+  for (const sunday of [westernEaster(date.year), orthodoxEaster(date.year)]) {
+    const diff = daysFromEaster(date, sunday);
+    if (diff >= -3 && diff <= 1) return "easter";
+  }
+  if (md === 502 || md === 503 || md === 1110 || md === 1111) return "poland";
+  if (md === 823 || md === 824) return "ukraine";
+  if (md === 601) return "balloons";
+  if (md >= 1025 && md <= 1031) return "halloween";
+  if (m === 12 || m <= 2) return "snow";
+  if (m <= 5) return "spring";
+  if (m <= 8) return "summer";
+  return "autumn";
 }
 function matchesDayTimeWindow(days, fromStr, toStr, day, prevDay, minute) {
   const fromMin = parseHHMM(fromStr);
@@ -1209,7 +1308,8 @@ function resolveScreenState(config, screenId, now = /* @__PURE__ */ new Date(), 
   }
   if (!activeScene && screenRec?.sceneId) activeScene = sceneById.get(screenRec.sceneId);
   if (!activeScene) activeScene = scenes[0];
-  const theme = sanitizeSeasonalTheme(screenRec?.seasonalTheme) ?? sanitizeSeasonalTheme(config?.seasonalTheme) ?? "none";
+  const chosen = sanitizeSeasonalTheme(screenRec?.seasonalTheme) ?? sanitizeSeasonalTheme(config?.seasonalTheme) ?? "none";
+  const theme = chosen === "auto" ? autoSeasonalTheme(nowMs, tz) : chosen;
   return {
     screenId: cleanId2,
     scene: activeScene,
