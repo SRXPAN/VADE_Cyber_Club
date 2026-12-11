@@ -629,6 +629,7 @@
 
   // src/config.ts
   var KIOSK_VERSION = "0.1.0";
+  var KIOSK_BUILD = "6e1cbf26cafc";
   var DEFAULT_SCREEN_ID = "default";
   var SCREEN_ID_RE = /^[a-zA-Z0-9-]{1,32}$/;
   function sanitizeScreenId(raw) {
@@ -723,9 +724,10 @@
   }
 
   // src/effects/seasonalCanvas.ts
-  var FPS_THRESHOLD = 30;
+  var FPS_STOP = 20;
+  var FPS_LIGHTEN = 26;
   var WARMUP_MS = 1500;
-  var LOW_FPS_WINDOWS_TO_STOP = 2;
+  var LOW_FPS_WINDOWS_TO_STOP = 3;
   var MAX_SHORT_LIVED = 160;
   var TAU = Math.PI * 2;
   var rand = (a, b) => a + Math.random() * (b - a);
@@ -1350,6 +1352,7 @@
     let fpsFrames = 0;
     let lowFpsWindows = 0;
     let elapsed = 0;
+    let lightened = false;
     let particles = [];
     let shortLived = [];
     const emitter = {
@@ -1390,9 +1393,10 @@
       shortLived = [];
       emitter.timer = 0.4;
       elapsed = 0;
+      lightened = false;
       if (!def) return;
       syncSize();
-      const scale = Math.min(1.4, Math.max(0.5, width * height / (1920 * 1080)));
+      const scale = Math.min(1.4, Math.max(0.5, width * height / (1920 * 1080))) * (isReducedMotion() ? 0.5 : 1);
       const count = Math.max(8, Math.round(def.count * scale));
       for (let i = 0; i < count; i++) {
         const p = blank();
@@ -1463,7 +1467,11 @@
           const fps = fpsFrames * 1e3 / sinceWindow;
           fpsWindowStart = now;
           fpsFrames = 0;
-          if (fps < FPS_THRESHOLD) {
+          if (fps < FPS_LIGHTEN && !lightened && particles.length > 8) {
+            lightened = true;
+            particles = particles.filter((_, i) => i % 2 === 0);
+          }
+          if (fps < FPS_STOP) {
             lowFpsWindows++;
             if (lowFpsWindows >= LOW_FPS_WINDOWS_TO_STOP) {
               disabledByFps = true;
@@ -1483,7 +1491,7 @@
       rafId = requestAnimationFrame(tick);
     };
     const evaluateState = () => {
-      if (!def || isReducedMotion() || disabledByFps || !canvas || !ctx || typeof requestAnimationFrame !== "function") {
+      if (!def || disabledByFps || !canvas || !ctx || typeof requestAnimationFrame !== "function") {
         stopLoop();
         return;
       }
@@ -1500,7 +1508,11 @@
         rafId = requestAnimationFrame(tick);
       }
     };
-    const onMotionChange = () => evaluateState();
+    const onMotionChange = () => {
+      if (!running) return evaluateState();
+      stopLoop();
+      evaluateState();
+    };
     const onResize = () => {
       const before = `${width}x${height}`;
       syncSize();
@@ -1512,7 +1524,7 @@
       setTheme(nextTheme) {
         const nextDef = THEMES[nextTheme] ?? null;
         const normalized = nextDef ? nextTheme : "none";
-        if (normalized === theme && (running || normalized === "none" || isReducedMotion() || disabledByFps)) {
+        if (normalized === theme && (running || normalized === "none" || disabledByFps)) {
           return;
         }
         theme = normalized;
@@ -4052,7 +4064,8 @@
         `screen=${encodeURIComponent(screenId)}`,
         `w=${encodeURIComponent(String(width))}`,
         `h=${encodeURIComponent(String(height))}`,
-        `v=${encodeURIComponent(KIOSK_VERSION)}`
+        `v=${encodeURIComponent(KIOSK_VERSION)}`,
+        `b=${encodeURIComponent(KIOSK_BUILD)}`
       ].join("&");
       return `${kioskCfg.eventsUrl}${kioskCfg.eventsUrl.includes("?") ? "&" : "?"}${params}`;
     }
@@ -4233,6 +4246,21 @@
         void sendSiteHeartbeat();
         setInterval(() => void sendSiteHeartbeat(), kioskCfg.heartbeatIntervalMs);
       }
+    }
+    let scriptTag = null;
+    async function checkKioskScript() {
+      try {
+        const r = await fetch(new URL("tv.js", location.href).toString(), { method: "HEAD", cache: "no-store" });
+        const tag = r?.ok && (r.headers?.get?.("etag") || r.headers?.get?.("last-modified")) || "";
+        if (!tag) return;
+        if (scriptTag === null) scriptTag = tag;
+        else if (tag !== scriptTag && !previewAt && !previewSceneId) location.reload();
+      } catch {
+      }
+    }
+    if (kioskCfg.mode === "site") {
+      void checkKioskScript();
+      setInterval(() => void checkKioskScript(), 10 * 6e4);
     }
     setInterval(renderCurrentScene, 5e3);
     const bootMs = Date.now();
